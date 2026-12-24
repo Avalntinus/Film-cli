@@ -441,6 +441,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Aktifkan fallback Playwright untuk intercept .m3u8 pada embed ber-JS berat.",
     )
     parser.add_argument(
+        "--tui",
+        action="store_true",
+        help="Buka antarmuka TUI layar penuh (default otomatis saat dijalankan tanpa argumen).",
+    )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Paksa mode CLI klasik (fzf / menu angka) tanpa membuka TUI.",
+    )
+    parser.add_argument(
         "--no-fzf",
         action="store_true",
         help="Paksa gunakan menu angka bawaan tanpa fzf.",
@@ -468,6 +478,40 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.history:
         return _handle_history_flow(args, config, history, debug)
+
+    # Jalankan TUI penuh jika diminta (--tui) atau dipanggil tanpa argumen di terminal interaktif
+    launch_tui = args.tui or (
+        not args.cli
+        and not args.query
+        and not args.url
+        and not args.download
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+    )
+    if launch_tui:
+        try:
+            from tui import run_tui
+
+            return run_tui(
+                config,
+                provider_name=args.provider,
+                mirror_override=args.mirror,
+                use_playwright=True if args.playwright else None,
+                sync_mirrors=args.sync_mirrors,
+                verify_streams=False if args.no_verify else None,
+                initial_query=" ".join(args.query).strip(),
+                initial_quality=args.quality,
+                debug=args.debug,
+            )
+        except ImportError:
+            if args.tui:
+                print(
+                    "Paket 'textual' belum terpasang untuk mode TUI.\n"
+                    "Jalankan: pip install textual",
+                    file=sys.stderr,
+                )
+                return 1
+            debug.log("INIT", "textual tidak tersedia, fallback ke mode CLI klasik.")
 
     provider = create_provider(
         config,

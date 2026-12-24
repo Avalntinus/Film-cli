@@ -113,39 +113,18 @@ class MovieBoxProvider(BaseProvider):
         except (TypeError, ValueError):
             return None
 
-    def search(self, query: str) -> list[MovieItem]:
-        token = self._get_bearer_token()
-        if not token:
-            self.debug.log("MOVIEBOX", "Gagal mendapatkan bearer token dari /home")
-            return []
+    _CATALOG_RANKINGS: dict[str, str] = {
+        "trending": "872031290915189720",
+        "latest": "4019055174353407000",
+        "indonesia": "6528093688173053896",
+        "horror_id": "5848753831881965888",
+        "series": "4380734070238626200",
+        "anime": "8617025562613270856",
+    }
 
-        headers = self._base_headers()
-        headers["Authorization"] = f"Bearer {token}"
-
-        resp = self.http.post_json(
-            f"{self.api_base}/wefeed-h5api-bff/subject/search",
-            payload={
-                "keyword": query.strip(),
-                "page": 1,
-                "perPage": 24,
-                "subjectType": 0,
-            },
-            referer=f"{self.main_url}/",
-            headers=headers,
-            timeout=12,
-        )
-        if resp.status_code >= 400 or not resp.text.strip():
-            return []
-
-        try:
-            root = json.loads(resp.text)
-        except json.JSONDecodeError:
-            return []
-
-        items_raw = (root.get("data") or {}).get("items") or []
+    def _parse_subject_items(self, items_raw: list[Any]) -> list[MovieItem]:
         results: list[MovieItem] = []
         seen: set[str] = set()
-
         for item in items_raw:
             if not isinstance(item, dict):
                 continue
@@ -176,7 +155,50 @@ class MovieBoxProvider(BaseProvider):
                     provider=self.name,
                 )
             )
+        return results
 
+    def get_catalog(self, category: str = "trending", page: int = 1) -> list[MovieItem]:
+        ranking_id = self._CATALOG_RANKINGS.get(category, self._CATALOG_RANKINGS["trending"])
+        root = self._api_get(
+            f"/wefeed-h5api-bff/ranking-list/content?id={ranking_id}&page={page}&perPage=24"
+        )
+        data = root.get("data") or {}
+        raw_list = data.get("subjectList") or data.get("items") or []
+        items = self._parse_subject_items(raw_list if isinstance(raw_list, list) else [])
+        self.debug.log("MOVIEBOX", f"Katalog '{category}' -> {len(items)} film")
+        return items
+
+    def search(self, query: str) -> list[MovieItem]:
+        token = self._get_bearer_token()
+        if not token:
+            self.debug.log("MOVIEBOX", "Gagal mendapatkan bearer token dari /home")
+            return []
+
+        headers = self._base_headers()
+        headers["Authorization"] = f"Bearer {token}"
+
+        resp = self.http.post_json(
+            f"{self.api_base}/wefeed-h5api-bff/subject/search",
+            payload={
+                "keyword": query.strip(),
+                "page": 1,
+                "perPage": 24,
+                "subjectType": 0,
+            },
+            referer=f"{self.main_url}/",
+            headers=headers,
+            timeout=12,
+        )
+        if resp.status_code >= 400 or not resp.text.strip():
+            return []
+
+        try:
+            root = json.loads(resp.text)
+        except json.JSONDecodeError:
+            return []
+
+        items_raw = (root.get("data") or {}).get("items") or []
+        results = self._parse_subject_items(items_raw if isinstance(items_raw, list) else [])
         self.debug.log("MOVIEBOX", f"Pencarian '{query}' -> {len(results)} hasil")
         return results
 

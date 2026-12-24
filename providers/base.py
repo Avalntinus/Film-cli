@@ -360,3 +360,7 @@ class BaseProvider(ABC):
     @abstractmethod
     def get_streams(self, url: str) -> list[StreamSource]:
         """Mengekstrak URL stream langsung (.m3u8/.mp4) beserta subtitle dari URL film/embed."""
+
+    def get_catalog(self, category: str = "trending", page: int = 1) -> list[MovieItem]:
+        """Mengambil daftar katalog film berdasarkan kategori (opsional di tiap provider)."""
+        return []

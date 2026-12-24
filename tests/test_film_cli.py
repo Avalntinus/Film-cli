@@ -20,7 +20,14 @@ if str(PROJECT_ROOT) not in sys.path:
 from config_loader import AppConfig
 from history import HistoryEntry, HistoryStore, format_timestamp
 from main import build_arg_parser, pick_best_stream
-from player import build_download_command, build_mpv_command, play_stream
+from platform_utils import detect_platform
+from player import (
+    build_download_command,
+    build_mpv_command,
+    build_termux_intent_command,
+    build_vlc_command,
+    play_stream,
+)
 from providers.auto import AutoProvider
 from providers.base import (
     BaseProvider,
@@ -39,6 +46,14 @@ from providers.embed_extractor import (
 )
 from providers.indo_scraper import IndoScraper
 from providers.moviebox import MovieBoxProvider
+from watchlist import WatchlistStore
+
+try:
+    import textual  # noqa: F401
+
+    HAS_TEXTUAL = True
+except ImportError:
+    HAS_TEXTUAL = False
 
 try:
     import bs4  # noqa: F401
@@ -257,7 +272,7 @@ class TestPlayerAndDownload(unittest.TestCase):
         fake_proc.wait.return_value = 0
 
         with (
-            patch("player.shutil.which", return_value="/usr/bin/mpv"),
+            patch("player.find_mpv_binary", return_value="/usr/bin/mpv"),
             patch("player.subprocess.Popen", return_value=fake_proc) as mock_popen,
         ):
             result = play_stream(
@@ -266,13 +281,14 @@ class TestPlayerAndDownload(unittest.TestCase):
                 title="Film Uji",
                 start_seconds=60,
                 track_position=False,
+                platform_override="linux",
             )
 
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.position_seconds, 60.0)
         mock_popen.assert_called_once()
         invoked_cmd = mock_popen.call_args[0][0]
-        self.assertEqual(invoked_cmd[0], "mpv")
+        self.assertEqual(invoked_cmd[0], "/usr/bin/mpv")
         self.assertIn("--referrer=https://embed.example.com/v/abc", invoked_cmd)
         self.assertIn("--sub-file=https://cdn.example.com/sub/indo.srt", invoked_cmd)
 
@@ -610,6 +626,102 @@ class TestAutoFailoverAndNewProviders(unittest.TestCase):
         self.assertEqual(win_url, "https://moviebox/agak")
         self.assertEqual(len(streams), 1)
         self.assertEqual(streams[0].url, "https://cdn/agak_720.mp4")
+
+
+class TestCrossPlatformAndWatchlist(unittest.TestCase):
+    def test_termux_and_vlc_player_commands(self) -> None:
+        cfg = AppConfig(user_agent="TestUA/1.0")
+        stream = StreamSource(
+            url="https://cdn.example/video.mp4",
+            quality="720p",
+            referer="https://ref.example/",
+            subtitles=[SubtitleTrack(url="https://cdn.example/sub_id.srt")],
+        )
+        t_mpv = build_termux_intent_command(stream, title="Agak Laen", target="mpv")
+        self.assertIn("is.xyz.mpv/.MPVActivity", t_mpv)
+        self.assertIn("https://cdn.example/video.mp4", t_mpv)
+        self.assertIn("https://cdn.example/sub_id.srt", t_mpv)
+
+        t_vlc = build_termux_intent_command(stream, title="Agak Laen", target="vlc")
+        self.assertIn("org.videolan.vlc/org.videolan.vlc.gui.video.VideoPlayerActivity", t_vlc)
+        self.assertIn("subtitles_location", t_vlc)
+
+        vlc_cmd = build_vlc_command(stream, cfg, title="Agak Laen", start_seconds=90)
+        self.assertIn("--http-referrer=https://ref.example/", vlc_cmd)
+        self.assertIn("--start-time=90", vlc_cmd)
+        self.assertIn("--sub-file=https://cdn.example/sub_id.srt", vlc_cmd)
+
+        # Simulasikan pemanggilan play_stream pada Android Termux
+        fake_run = MagicMock(returncode=0)
+        with (
+            patch("player.shutil.which", return_value="/system/bin/am"),
+            patch("player.subprocess.run", return_value=fake_run) as mock_run,
+        ):
+            res = play_stream(stream, cfg, title="Agak Laen", platform_override="android_termux")
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.backend, "termux_mpv")
+        mock_run.assert_called_once()
+
+    def test_detect_platform_termux_env(self) -> None:
+        with patch.dict("os.environ", {"TERMUX_VERSION": "0.118.0"}):
+            self.assertEqual(detect_platform(), "android_termux")
+
+    def test_watchlist_store_toggle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = WatchlistStore(Path(tmpdir) / "watchlist.json")
+            movie = MovieItem(title="Agak Laen", url="https://mb/agak", year="2024", provider="moviebox")
+            self.assertFalse(store.contains(movie.url))
+            self.assertTrue(store.toggle(movie))
+            self.assertTrue(store.contains(movie.url))
+            self.assertEqual(len(store.list_entries()), 1)
+            self.assertFalse(store.toggle(movie))
+            self.assertEqual(len(store.list_entries()), 0)
+
+
+@unittest.skipUnless(HAS_TEXTUAL, "textual belum terpasang")
+class TestTuiApp(unittest.IsolatedAsyncioTestCase):
+    async def test_tui_mounts_catalog_details_and_watchlist(self) -> None:
+        from tui import FilmTuiApp
+
+        movie = MovieItem(
+            title="Agak Laen",
+            url="https://moviebox/agak-laen",
+            year="2024",
+            quality="HD",
+            rating="7.8",
+            provider="moviebox",
+        )
+        dummy = _DummyProvider("moviebox", [movie], [])
+        dummy.get_catalog = lambda category="trending", page=1: [movie]  # type: ignore[method-assign]
+        dummy.get_details = lambda url: MovieDetails(  # type: ignore[method-assign]
+            title="Agak Laen",
+            url=url,
+            year="2024",
+            rating="7.8",
+            synopsis="Empat sahabat mengelola rumah hantu di pasar malam.",
+            genres=["Comedy", "Horror"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = AppConfig(
+                history_file=str(Path(tmpdir) / "history.json"),
+                watchlist_file=str(Path(tmpdir) / "watchlist.json"),
+            )
+            app = FilmTuiApp(cfg, provider=dummy)
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause(0.25)
+                self.assertIsNotNone(app.selected_movie)
+                self.assertEqual(app.selected_movie.title, "Agak Laen")
+
+                # Toggle watchlist lewat shortcut keyboard 'b'
+                await pilot.press("b")
+                await pilot.pause(0.1)
+                self.assertTrue(app.watchlist.contains(movie.url))
+
+                # Pindah ke kategori Watchlist lewat shortcut '6'
+                await pilot.press("6")
+                await pilot.pause(0.1)
+                self.assertEqual(len(app.current_items), 1)
 
 
 if __name__ == "__main__":

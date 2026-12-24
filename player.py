@@ -1,4 +1,4 @@
-"""Pemutar video via mpv (dengan Referer/User-Agent/Subtitle/IPC resume) & downloader."""
+"""Pemutar video lintas platform (Linux/macOS/Windows mpv & VLC + Android Termux Intent) & downloader."""
 
 from __future__ import annotations
 
@@ -10,13 +10,12 @@ import socket
 import subprocess
 import tempfile
 import threading
-import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
 from config_loader import AppConfig
+from platform_utils import detect_platform, find_mpv_binary, find_vlc_binary
 from providers.base import DebugLogger, StreamSource
 
 
@@ -26,6 +25,7 @@ class PlaybackResult:
     position_seconds: float = 0.0
     duration_seconds: float = 0.0
     command: list[str] | None = None
+    backend: str = "mpv"
 
 
 def _sanitize_filename(name: str) -> str:
@@ -40,9 +40,10 @@ def build_mpv_command(
     title: str = "",
     start_seconds: float = 0.0,
     ipc_socket_path: str | None = None,
+    mpv_binary: str | None = None,
 ) -> list[str]:
     """Menyusun argumen CLI untuk menjalankan mpv dengan header & subtitle yang tepat."""
-    cmd: list[str] = [config.mpv_path]
+    cmd: list[str] = [mpv_binary or config.mpv_path]
 
     user_agent = stream.user_agent or config.user_agent
     if stream.referer:
@@ -50,14 +51,12 @@ def build_mpv_command(
     if user_agent:
         cmd.append(f"--user-agent={user_agent}")
 
-    # Kumpulkan header tambahan (Origin, Cookie, dll.) untuk --http-header-fields
     extra_fields: list[str] = []
     for key, val in stream.headers.items():
         if not val:
             continue
         if key.lower() in ("referer", "user-agent"):
             continue
-        # Escape koma jika ada di value agar tidak memecah daftar header mpv
         safe_val = val.replace(",", "\\,")
         extra_fields.append(f"{key}: {safe_val}")
 
@@ -79,6 +78,66 @@ def build_mpv_command(
 
     cmd.extend(config.mpv_extra_args)
     cmd.append(stream.url)
+    return cmd
+
+
+def build_vlc_command(
+    stream: StreamSource,
+    config: AppConfig,
+    *,
+    title: str = "",
+    start_seconds: float = 0.0,
+    vlc_binary: str = "vlc",
+) -> list[str]:
+    """Menyusun argumen CLI untuk pemutar cadangan VLC (Windows/Linux/macOS)."""
+    cmd: list[str] = [vlc_binary]
+    user_agent = stream.user_agent or config.user_agent
+    if stream.referer:
+        cmd.append(f"--http-referrer={stream.referer}")
+    if user_agent:
+        cmd.append(f"--http-user-agent={user_agent}")
+    if title:
+        cmd.append(f"--meta-title={title}")
+    if start_seconds and start_seconds >= 5:
+        cmd.append(f"--start-time={int(start_seconds)}")
+    if stream.subtitles and stream.subtitles[0].url:
+        cmd.append(f"--sub-file={stream.subtitles[0].url}")
+    cmd.append(stream.url)
+    return cmd
+
+
+def build_termux_intent_command(
+    stream: StreamSource,
+    *,
+    title: str = "",
+    target: str = "mpv",
+) -> list[str]:
+    """Menyusun perintah `am start` untuk memutar stream di mpv-android atau VLC Android (Termux)."""
+    cmd = [
+        "am",
+        "start",
+        "--user",
+        "0",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        stream.url,
+        "-t",
+        "video/*",
+    ]
+    if target == "mpv":
+        cmd.extend(["-n", "is.xyz.mpv/.MPVActivity"])
+        if title:
+            cmd.extend(["--es", "title", title])
+        if stream.subtitles and stream.subtitles[0].url:
+            cmd.extend(["--esa", "subs", stream.subtitles[0].url])
+            cmd.extend(["--es", "subs.enable", stream.subtitles[0].url])
+    elif target == "vlc":
+        cmd.extend(["-n", "org.videolan.vlc/org.videolan.vlc.gui.video.VideoPlayerActivity"])
+        if title:
+            cmd.extend(["--es", "title", title])
+        if stream.subtitles and stream.subtitles[0].url:
+            cmd.extend(["--es", "subtitles_location", stream.subtitles[0].url])
     return cmd
 
 
@@ -106,25 +165,18 @@ def _query_mpv_property(sock_path: str, prop: str) -> float | None:
     return None
 
 
-def play_stream(
+def _run_mpv(
     stream: StreamSource,
     config: AppConfig,
     *,
-    title: str = "",
-    start_seconds: float = 0.0,
-    track_position: bool = True,
-    debug: DebugLogger | None = None,
+    mpv_bin: str,
+    title: str,
+    start_seconds: float,
+    track_position: bool,
+    plat: str,
+    logger: DebugLogger,
 ) -> PlaybackResult:
-    """Memutar stream di mpv dan melacak posisi tontonan terakhir untuk history."""
-    logger = debug or DebugLogger(False)
-    mpv_bin = shutil.which(config.mpv_path)
-    if not mpv_bin and not Path(config.mpv_path).exists():
-        raise FileNotFoundError(
-            f"Binary mpv tidak ditemukan ('{config.mpv_path}'). "
-            "Pasang mpv atau perbarui 'mpv_path' di config.json."
-        )
-
-    use_ipc = track_position and hasattr(socket, "AF_UNIX")
+    use_ipc = track_position and plat != "windows" and hasattr(socket, "AF_UNIX")
     ipc_dir: tempfile.TemporaryDirectory[str] | None = None
     ipc_socket_path: str | None = None
     if use_ipc:
@@ -137,6 +189,7 @@ def play_stream(
         title=title,
         start_seconds=start_seconds,
         ipc_socket_path=ipc_socket_path,
+        mpv_binary=mpv_bin,
     )
     logger.log("MPV", "Menjalankan perintah: " + " ".join(cmd))
 
@@ -174,11 +227,94 @@ def play_stream(
             position_seconds=round(last_pos, 1),
             duration_seconds=round(last_dur, 1),
             command=cmd,
+            backend="mpv",
         )
     finally:
         stop_event.set()
         if ipc_dir is not None:
             ipc_dir.cleanup()
+
+
+def play_stream(
+    stream: StreamSource,
+    config: AppConfig,
+    *,
+    title: str = "",
+    start_seconds: float = 0.0,
+    track_position: bool = True,
+    debug: DebugLogger | None = None,
+    platform_override: str | None = None,
+) -> PlaybackResult:
+    """Memutar stream di pemutar sesuai OS (mpv/VLC di Desktop, mpv-android/VLC di Termux)."""
+    logger = debug or DebugLogger(False)
+    plat = platform_override or detect_platform()
+    backend = (config.player_backend or "auto").lower()
+
+    # 1. Android Termux mode (prioritas mpv-android -> VLC Android -> chooser)
+    if backend in ("termux_mpv", "termux_vlc") or (backend == "auto" and plat == "android_termux"):
+        am_bin = shutil.which("am")
+        if am_bin:
+            targets = ["vlc"] if backend == "termux_vlc" else ["mpv", "vlc", "chooser"]
+            for tgt in targets:
+                cmd = build_termux_intent_command(stream, title=title, target=tgt)
+                logger.log("TERMUX", f"Membuka player Android ({tgt}): {' '.join(cmd)}")
+                proc = subprocess.run(cmd, check=False)
+                if proc.returncode == 0:
+                    return PlaybackResult(
+                        returncode=0,
+                        position_seconds=start_seconds,
+                        command=cmd,
+                        backend=f"termux_{tgt}",
+                    )
+        # Jika `am` tidak ada, lanjut coba mpv lokal (mis. Termux X11)
+
+    # 2. Desktop / POSIX mpv
+    if backend in ("auto", "mpv"):
+        mpv_bin = find_mpv_binary(config.mpv_path, plat=plat)
+        if mpv_bin:
+            return _run_mpv(
+                stream,
+                config,
+                mpv_bin=mpv_bin,
+                title=title,
+                start_seconds=start_seconds,
+                track_position=track_position,
+                plat=plat,
+                logger=logger,
+            )
+
+    # 3. Fallback VLC
+    if backend in ("auto", "vlc"):
+        vlc_bin = find_vlc_binary(plat=plat)
+        if vlc_bin:
+            cmd = build_vlc_command(
+                stream,
+                config,
+                title=title,
+                start_seconds=start_seconds,
+                vlc_binary=vlc_bin,
+            )
+            logger.log("VLC", "Menjalankan perintah: " + " ".join(cmd))
+            proc = subprocess.run(cmd, check=False)
+            return PlaybackResult(
+                returncode=proc.returncode,
+                position_seconds=start_seconds,
+                command=cmd,
+                backend="vlc",
+            )
+
+    if plat == "android_termux":
+        raise FileNotFoundError(
+            "Player tidak ditemukan di Termux. Pasang aplikasi 'mpv-android' atau 'VLC' di Android."
+        )
+    if plat == "windows":
+        raise FileNotFoundError(
+            "mpv.exe / vlc.exe tidak ditemukan. Pasang mpv (mis. `winget install mpv` atau `scoop install mpv`)."
+        )
+    raise FileNotFoundError(
+        f"Binary mpv tidak ditemukan ('{config.mpv_path}'). "
+        "Pasang mpv (Fedora: `sudo dnf install mpv`, Arch: `sudo pacman -S mpv`)."
+    )
 
 
 def build_download_command(

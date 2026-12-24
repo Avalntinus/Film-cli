@@ -115,6 +115,46 @@ class AutoProvider(BaseProvider):
         )
         return all_results
 
+    def get_catalog(self, category: str = "trending", page: int = 1) -> list[MovieItem]:
+        """Mengambil katalog film (trending/indonesia/latest/series/horror_id/anime) dengan failover."""
+        results: list[MovieItem] = []
+        seen_urls: set[str] = set()
+
+        # Ambil dari 2 provider teratas yang aktif secara paralel agar cepat & kaya pilihan
+        candidates = self.providers[:2] if len(self.providers) >= 2 else list(self.providers)
+
+        def run_cat(p: BaseProvider) -> tuple[str, list[MovieItem]]:
+            try:
+                return p.name, p.get_catalog(category, page=page)
+            except Exception as exc:
+                self.debug.log("AUTO", f"Katalog '{category}' di [{p.name}] gagal: {exc}")
+                return p.name, []
+
+        with ThreadPoolExecutor(max_workers=max(1, len(candidates))) as pool:
+            futs = [pool.submit(run_cat, p) for p in candidates]
+            by_provider: dict[str, list[MovieItem]] = {}
+            for fut in as_completed(futs):
+                pname, items = fut.result()
+                by_provider[pname] = items
+
+        for p in candidates:
+            for it in by_provider.get(p.name, []):
+                if it.url not in seen_urls:
+                    seen_urls.add(it.url)
+                    results.append(it)
+
+        # Failover ke provider sisa jika 2 teratas gagal
+        if not results:
+            for p in self.providers[2:]:
+                try:
+                    items = p.get_catalog(category, page=page)
+                    if items:
+                        return items
+                except Exception as exc:
+                    self.debug.log("AUTO", f"Fallback katalog [{p.name}] gagal: {exc}")
+
+        return results
+
     def get_details(self, url: str, *, provider_name: str | None = None) -> MovieDetails:
         sub = self.get_subprovider(provider_name, url)
         return sub.get_details(url)

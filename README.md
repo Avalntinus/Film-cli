@@ -1,40 +1,44 @@
 # film-cli
 
-Aplikasi CLI bergaya `ani-cli` untuk mencari dan menonton film (Indonesia maupun luar negeri bersubtitle Indonesia) langsung dari terminal menggunakan `mpv` dan `fzf` — dilengkapi **pencarian paralel multi-provider**, **sinkronisasi domain mirror otomatis**, dan **failover otomatis** saat provider sedang down.
+Aplikasi **TUI & CLI lintas platform** (Linux Fedora/Arch/Ubuntu, Windows, macOS, dan Android via Termux) untuk mencari, menjelajah katalog, dan menonton film **Indonesia maupun luar negeri bersubtitle Indonesia** langsung dari terminal — dengan **pencarian paralel multi-provider**, **auto-sync domain mirror**, dan **failover otomatis**.
 
 ## Fitur Utama
 
-- **Mode `auto` (Default — Multi-Provider & Failover Otomatis):**
-  - Mencari secara paralel ke beberapa provider aktif sekaligus (**MovieBox**, **Ngefilm**, **Indomax**, **Savefilm**, **BlurayUFR**).
-  - Provider yang down/timeout/diblokir dilewati otomatis tanpa mengganggu hasil pencarian.
-  - **Stream Verification & Failover:** sebelum pemutaran, stream diuji ketersediaannya (`HTTP 200/206` / `#EXTM3U`). Jika semua server di provider pilihan sedang mati, `film-cli` otomatis mencari judul yang sama di provider cadangan hingga menemukan stream aktif.
-- **Auto-Sync Domain Mirror:** menyinkronkan daftar mirror terbaru dari registry komunitas (dengan cache lokal 6 jam), atau paksa refresh dengan `--sync-mirrors`.
-- **Ekstraktor Embed Lengkap:** mendukung **Vidara API**, **Abyss/HydraX**, **Dean Edwards packed JS** (`eval(function(p,a,c,k,e,d))`), ekspansi master playlist HLS (`1080p`/`720p`/`480p`), *nested iframe*, prioritas subtitle Bahasa Indonesia, dan fallback **Playwright** (`--playwright`).
-- **Pemutar `mpv`, Resume & Download:**
-  - Meneruskan `--referrer`, `--user-agent`, `--http-header-fields`, dan `--sub-file` otomatis agar stream tidak terkena `403 Forbidden`.
-  - Melacak posisi terakhir via IPC `mpv` untuk fitur lanjut nonton (`--history`).
-  - Unduh video + subtitle Indonesia via `yt-dlp` / `ffmpeg` (`-d`).
+- **Full-Screen TUI (`Textual`):** jalankan cukup dengan `film-cli` untuk antarmuka layar penuh bergaya `ani-tui` — kategori **Trending, Film Indo, Terbaru, Series/Drakor, Horor Indo, Watchlist, Riwayat**, panel sinopsis & episode, kontrol keyboard (`/` cari, `1-7` kategori, `p`/`Enter` putar, `d` unduh, `b` watchlist, `q` keluar) sekaligus dukungan klik mouse/sentuh.
+- **Mode CLI Cepat (`ani-cli` style):** jalankan `film-cli "Agak Laen"` langsung cari & pilih via `fzf` (atau menu angka bawaan).
+- **Multi-Provider Paralel + Failover Otomatis:** mencari serentak ke **MovieBox**, **Ngefilm**, **Indomax**, **Savefilm**, dan **BlurayUFR**. Provider yang down/timeout otomatis dilewati, dan stream diverifikasi (`HTTP 200/206` / `#EXTM3U`) sebelum diputar; jika mati, otomatis failover ke provider cadangan.
+- **Auto-Sync Domain Mirror:** menyinkronkan domain aktif terbaru otomatis (cache lokal 6 jam, paksa refresh lewat `--sync-mirrors`).
+- **Lintas Perangkat (Linux / Windows / macOS / Android Termux):**
+  - **Linux & macOS:** `mpv` (dengan `--referrer`, `--user-agent`, `--http-header-fields`, `--sub-file`, dan pelacakan posisi IPC) + fallback `vlc`.
+  - **Windows:** `mpv.exe` + fallback `vlc.exe`.
+  - **Android (Termux):** deteksi otomatis Termux dan langsung meluncurkan **mpv-android** atau **VLC Android** via Android Intent (`am start`).
 
-## Prasyarat
+---
 
-- **Python 3.10+** (direkomendasikan 3.10–3.12 untuk wheel `curl_cffi`)
-- **`mpv`** (pemutar video)
-- **`fzf`** (opsional, untuk TUI interaktif; otomatis fallback ke menu angka jika tidak ada)
-- **`yt-dlp`** atau **`ffmpeg`** (opsional, untuk fitur `-d/--download`)
+## Instalasi Lintas OS
 
-## Instalasi
+### 1. Linux (Fedora, Arch, Ubuntu/Debian)
 
 ```bash
-git clone https://github.com/<username>/Film-cli.git
-cd Film-cli
+# Pasang dependency sistem:
+# Fedora:
+sudo dnf install mpv fzf ffmpeg yt-dlp python3
 
+# Arch Linux:
+sudo pacman -S mpv fzf ffmpeg yt-dlp python
+
+# Ubuntu / Debian:
+sudo apt install mpv fzf ffmpeg yt-dlp python3-venv
+
+# Clone & install film-cli:
+git clone https://github.com/Avalntinus/Film-cli.git
+cd Film-cli
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-pip install -e .
 ```
 
-Opsional — pasang wrapper global agar bisa dipanggil langsung dari mana saja tanpa mengaktifkan `.venv`:
+Opsional — buat perintah global `film-cli`:
 
 ```bash
 cat << EOF > ~/.local/bin/film-cli
@@ -44,20 +48,56 @@ EOF
 chmod +x ~/.local/bin/film-cli
 ```
 
-Opsional — dukungan Playwright untuk halaman embed ber-JS berat:
+### 2. Windows (PowerShell / Windows Terminal)
+
+```powershell
+# Pasang mpv (dan opsional yt-dlp, fzf):
+winget install shinchiro.mpv
+# atau via Scoop: scoop install mpv yt-dlp fzf
+
+git clone https://github.com/Avalntinus/Film-cli.git
+cd Film-cli
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pip install -e .
+
+# Jalankan TUI langsung:
+film-cli
+```
+
+### 3. Android (Termux)
+
+1. Pasang aplikasi **Termux** (dari F-Droid) dan **mpv-android** (atau **VLC**) dari Play Store / F-Droid.
+2. Di dalam Termux, jalankan:
 
 ```bash
-pip install playwright
-playwright install chromium
+pkg update && pkg install -y python git libxml2 libxslt clang rust
+git clone https://github.com/Avalntinus/Film-cli.git
+cd Film-cli
+pip install -r requirements.txt
+pip install -e .
+
+# Jalankan TUI di Termux (bisa tap layar atau pakai keyboard):
+film-cli
 ```
+
+> Saat memutar film di Termux, `film-cli` otomatis membuka stream di **mpv-android** (atau **VLC** jika mpv-android tidak terpasang).
+
+---
 
 ## Cara Penggunaan
 
 ```bash
-# Cari & tonton film secara interaktif (mode auto: paralel + failover)
+# Buka antarmuka TUI penuh (Trending, Film Indo, Search, Watchlist, Riwayat)
 film-cli
+
+# Buka TUI langsung dengan hasil pencarian tertentu
+film-cli --tui "Dune"
+
+# Mode CLI cepat ala ani-cli (cari -> pilih via fzf -> putar mpv)
 film-cli "Agak Laen"
-film-cli "Dune" -q 720p
+film-cli "Interstellar" -q 720p
 
 # Unduh film + subtitle Indonesia via yt-dlp / ffmpeg
 film-cli "Inception" -d
@@ -65,38 +105,35 @@ film-cli "Inception" -d
 # Lanjutkan menonton dari riwayat & posisi terakhir
 film-cli --history
 
-# Pilih provider spesifik
+# Pilih satu provider tertentu / paksa refresh mirror / debug
 film-cli "Oppenheimer" -p moviebox
-film-cli "Siksa Kubur" -p ngefilm
-
-# Paksa refresh daftar domain mirror terbaru & cetak log debug lengkap
-film-cli "Interstellar" --sync-mirrors --debug
-
-# Uji langsung satu URL halaman film atau URL embed
-film-cli --url "https://mirror-aktif.example/judul-film/" --debug
+film-cli "Siksa Kubur" --sync-mirrors --debug
 ```
 
 ## Struktur Proyek
 
 ```text
 Film-cli/
-├── main.py                    # Entry point CLI
-├── config.json                # Urutan provider, daftar mirror, kualitas, mpv, user-agent
-├── config_loader.py           # Loader konfigurasi
-├── mirror_registry.py         # Sinkronisasi mirror aktif + cache lokal
-├── player.py                  # Integrasi mpv (header, subtitle, IPC resume) & downloader
+├── main.py                    # Entry point CLI & peluncur TUI
+├── tui.py                     # Antarmuka TUI layar penuh berbasis Textual
+├── platform_utils.py          # Deteksi OS & path default (Linux/Windows/macOS/Termux)
+├── player.py                  # Integrasi mpv, VLC, Android Termux Intent & downloader
 ├── history.py                 # Riwayat tontonan & posisi terakhir (JSON lokal)
-├── ui.py                      # Selector fzf dengan fallback menu angka
+├── watchlist.py               # Penyimpanan bookmark / watchlist lokal
+├── mirror_registry.py         # Auto-sync domain mirror aktif + cache lokal
+├── config.json                # Konfigurasi provider, kualitas, player_backend, mirror
+├── config_loader.py           # Loader konfigurasi
+├── ui.py                      # Selector fzf + fallback menu angka (mode --cli)
 ├── providers/
 │   ├── __init__.py            # Registry & factory provider
 │   ├── base.py                # Model data, HttpClient (curl_cffi), ABC BaseProvider
-│   ├── auto.py                # AutoProvider (parallel search + stream probe + failover)
+│   ├── auto.py                # AutoProvider (parallel search, catalog, probe & failover)
 │   ├── moviebox.py            # Provider REST API MovieBox
-│   ├── muvipro.py             # Provider tema Muvipro (Ngefilm, Indomax, Savefilm, BlurayUFR)
+│   ├── muvipro.py             # Provider Muvipro (Ngefilm, Indomax, Savefilm, BlurayUFR)
 │   ├── indo_scraper.py        # Template scraper custom (CSS selector terpisah di atas)
 │   └── embed_extractor.py     # Ekstraktor Vidara, Abyss/HydraX, packed JS, HLS, Playwright
 └── tests/
-    └── test_film_cli.py       # Unit test
+    └── test_film_cli.py       # Unit test & Textual TUI test
 ```
 
 ## Menjalankan Tes
@@ -105,16 +142,15 @@ Film-cli/
 python -m unittest discover -s tests -v
 ```
 
-## Roadmap Pengembangan
+## Roadmap
 
-- [ ] Mode browse **Trending / Film Terbaru / Film Indonesia** tanpa harus mengetik judul
-- [ ] TUI interaktif penuh ala `ani-tui` (preview sinopsis, rating, tahun, dan pilihan episode/server)
-- [ ] Pilihan subtitle interaktif & dukungan pencarian subtitle eksternal (OpenSubtitles / SubDL)
-- [ ] Integrasi `watchlist` / bookmark lokal
+- [x] `v0.1.0` — Modular multi-provider CLI, auto-failover, auto-sync mirror, `mpv` + `fzf`
+- [x] `v0.2.0` — Full-screen TUI (`Textual`), menu Browse/Trending/Film Indo, Watchlist, dukungan Windows & Android (Termux), CI & release binary builder
+- [ ] `v0.3.0` — Aplikasi GUI standalone lintas platform (Android `.apk` & Windows/Linux Desktop) berbasis Flutter + `media_kit` (`libmpv`)
 
 ## Disclaimer
 
-Proyek ini dibuat untuk tujuan pembelajaran *web scraping* dan otomasi CLI. Aplikasi ini tidak menghosting atau mendistribusikan file media apa pun; seluruh konten berasal dari sumber pihak ketiga yang dapat diakses publik.
+Proyek ini dibuat untuk tujuan pembelajaran *web scraping* dan otomasi CLI/TUI. Aplikasi ini tidak menghosting atau mendistribusikan file media apa pun; seluruh konten berasal dari sumber pihak ketiga yang dapat diakses publik.
 
 ## Lisensi
 

@@ -1,13 +1,29 @@
-"""Loader konfigurasi untuk film-cli."""
+"""Loader konfigurasi lintas platform untuk film-cli."""
 
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+from platform_utils import default_data_dir, default_download_dir
+
+
+def _resolve_default_config_path() -> Path:
+    local_cfg = Path(__file__).resolve().parent / "config.json"
+    if local_cfg.exists():
+        return local_cfg
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "config.json"
+        if bundled.exists():
+            return bundled
+    return local_cfg
+
+
+DEFAULT_CONFIG_PATH = _resolve_default_config_path()
 
 DEFAULT_PROVIDER_MIRRORS: dict[str, list[str]] = {
     "moviebox": ["https://themoviebox.org"],
@@ -45,6 +61,7 @@ class AppConfig:
     subtitle_lang: list[str] = field(
         default_factory=lambda: ["id", "ind", "indonesia", "indonesian"]
     )
+    player_backend: str = "auto"  # auto | mpv | vlc | termux_mpv | termux_vlc
     mpv_path: str = "mpv"
     mpv_extra_args: list[str] = field(
         default_factory=lambda: ["--hwdec=auto-safe", "--save-position-on-quit=no"]
@@ -52,9 +69,10 @@ class AppConfig:
     fzf_path: str = "fzf"
     yt_dlp_path: str = "yt-dlp"
     ffmpeg_path: str = "ffmpeg"
-    download_dir: str = "~/Videos/film-cli"
-    history_file: str = "~/.local/share/film-cli/history.json"
-    mirrors_cache_file: str = "~/.local/share/film-cli/mirrors_cache.json"
+    download_dir: str = "auto"
+    history_file: str = "auto"
+    watchlist_file: str = "auto"
+    mirrors_cache_file: str = "auto"
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
@@ -66,14 +84,26 @@ class AppConfig:
 
     @property
     def resolved_history_path(self) -> Path:
+        if not self.history_file or self.history_file == "auto":
+            return default_data_dir() / "history.json"
         return Path(self.history_file).expanduser()
 
     @property
+    def resolved_watchlist_path(self) -> Path:
+        if not self.watchlist_file or self.watchlist_file == "auto":
+            return default_data_dir() / "watchlist.json"
+        return Path(self.watchlist_file).expanduser()
+
+    @property
     def resolved_download_dir(self) -> Path:
+        if not self.download_dir or self.download_dir == "auto":
+            return default_download_dir()
         return Path(self.download_dir).expanduser()
 
     @property
     def resolved_mirrors_cache_path(self) -> Path:
+        if not self.mirrors_cache_file or self.mirrors_cache_file == "auto":
+            return default_data_dir() / "mirrors_cache.json"
         return Path(self.mirrors_cache_file).expanduser()
 
 
@@ -120,6 +150,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         subtitle_lang=[
             str(s).lower() for s in raw.get("subtitle_lang", defaults.subtitle_lang)
         ],
+        player_backend=str(raw.get("player_backend", defaults.player_backend)).lower(),
         mpv_path=str(raw.get("mpv_path", defaults.mpv_path)),
         mpv_extra_args=[
             str(a) for a in raw.get("mpv_extra_args", defaults.mpv_extra_args)
@@ -129,6 +160,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         ffmpeg_path=str(raw.get("ffmpeg_path", defaults.ffmpeg_path)),
         download_dir=str(raw.get("download_dir", defaults.download_dir)),
         history_file=str(raw.get("history_file", defaults.history_file)),
+        watchlist_file=str(raw.get("watchlist_file", defaults.watchlist_file)),
         mirrors_cache_file=str(
             raw.get("mirrors_cache_file", defaults.mirrors_cache_file)
         ),

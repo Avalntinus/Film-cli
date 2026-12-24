@@ -116,11 +116,17 @@ class MuviproProvider(BaseProvider):
 
         raise RuntimeError(f"Provider '{self.name}' gagal: " + "; ".join(errors))
 
-    def search(self, query: str) -> list[MovieItem]:
-        path = self.search_path.format(query=quote_plus(query.strip()))
-        base_url, resp = self._get_with_failover(path)
-        soup = _make_soup(resp.text)
+    _CATALOG_PATHS: dict[str, str] = {
+        "trending": "/?s=&search=advanced&post_type=movie&orderby=popular",
+        "latest": "/",
+        "indonesia": "/?s=&search=advanced&post_type=movie&country=indonesia",
+        "series": "/?s=&search=advanced&post_type=tv&orderby=date",
+        "horror_id": "/genre/horror/",
+        "anime": "/genre/animation/",
+    }
 
+    def _parse_cards(self, html_text: str, base_url: str) -> list[MovieItem]:
+        soup = _make_soup(html_text)
         cards = soup.select(
             "article.item-infinite, article.item, #gmr-main-load article, .gmr-box-content article"
         )
@@ -171,7 +177,24 @@ class MuviproProvider(BaseProvider):
                     provider=self.name,
                 )
             )
+        return items
 
+    def get_catalog(self, category: str = "latest", page: int = 1) -> list[MovieItem]:
+        path = self._CATALOG_PATHS.get(category, "/")
+        if page > 1:
+            if path.startswith("/?"):
+                path = f"/page/{page}{path}"
+            else:
+                path = f"{path.rstrip('/')}/page/{page}/"
+        base_url, resp = self._get_with_failover(path)
+        items = self._parse_cards(resp.text, base_url)
+        self.debug.log(self.name.upper(), f"Katalog '{category}' -> {len(items)} film")
+        return items
+
+    def search(self, query: str) -> list[MovieItem]:
+        path = self.search_path.format(query=quote_plus(query.strip()))
+        base_url, resp = self._get_with_failover(path)
+        items = self._parse_cards(resp.text, base_url)
         self.debug.log(self.name.upper(), f"Pencarian '{query}' -> {len(items)} hasil")
         return items
 
