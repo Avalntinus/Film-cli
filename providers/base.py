@@ -364,3 +364,9 @@ class BaseProvider(ABC):
     def get_catalog(self, category: str = "trending", page: int = 1) -> list[MovieItem]:
         """Mengambil daftar katalog film berdasarkan kategori (opsional di tiap provider)."""
         return []
+
+    def get_by_genre(
+        self, genre: str, *, country: str = "All", page: int = 1
+    ) -> list[MovieItem]:
+        """Mengambil daftar film berdasarkan genre (opsional di tiap provider)."""
+        return []

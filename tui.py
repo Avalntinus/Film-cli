@@ -45,6 +45,22 @@ _QUALITY_OPTIONS: list[tuple[str, str]] = [
     ("Terbaik (best)", "best"),
 ]
 
+_GENRE_OPTIONS: list[tuple[str, str]] = [
+    ("Semua Genre", "all"),
+    ("Action", "Action"),
+    ("Comedy", "Comedy"),
+    ("Horror", "Horror"),
+    ("Drama", "Drama"),
+    ("Romance", "Romance"),
+    ("Thriller", "Thriller"),
+    ("Sci-Fi", "Sci-Fi"),
+    ("Animation", "Animation"),
+    ("Adventure", "Adventure"),
+    ("Crime", "Crime"),
+    ("Fantasy", "Fantasy"),
+    ("Mystery", "Mystery"),
+]
+
 
 class MovieRow(ListItem):
     """Satu baris film / riwayat di daftar hasil TUI."""
@@ -110,8 +126,13 @@ class FilmTuiApp(App[None]):
         text-style: bold;
     }
 
-    #quality-select {
+    #genre-select {
         width: 18;
+        margin-right: 1;
+    }
+
+    #quality-select {
+        width: 16;
     }
 
     #category-bar {
@@ -253,6 +274,7 @@ class FilmTuiApp(App[None]):
 
     BINDINGS = [
         Binding("/", "focus_search", "Cari"),
+        Binding("g", "focus_genre", "Genre"),
         Binding("p", "play_selected", "Putar"),
         Binding("d", "download_selected", "Unduh"),
         Binding("b", "toggle_watchlist", "Watchlist"),
@@ -278,6 +300,7 @@ class FilmTuiApp(App[None]):
         sync_mirrors: bool = False,
         verify_streams: bool | None = None,
         initial_query: str = "",
+        initial_genre: str = "",
         initial_quality: str | None = None,
         debug: bool = False,
     ) -> None:
@@ -297,6 +320,8 @@ class FilmTuiApp(App[None]):
             debug=debug,
         )
         self.initial_query = initial_query.strip()
+        self.initial_genre = initial_genre.strip()
+        self.selected_genre = self.initial_genre or "all"
         self.selected_quality = initial_quality or config.quality or "720p"
         self.active_category = "trending"
         self.current_items: list[MovieItem] = []
@@ -304,6 +329,7 @@ class FilmTuiApp(App[None]):
         self.selected_details: MovieDetails | None = None
         self.current_episodes: list[EpisodeItem] = []
         self._busy_playback = False
+        self._suppress_genre_event = False
         self.sub_title = f"{self.provider.name.upper()} • {platform_label(self.platform)}"
 
     def compose(self) -> ComposeResult:
@@ -315,6 +341,16 @@ class FilmTuiApp(App[None]):
                 id="search-input",
             )
             yield Button("Cari", id="btn-search")
+            init_g = next(
+                (v for _, v in _GENRE_OPTIONS if v.lower() == self.selected_genre.lower()),
+                "all",
+            )
+            yield Select(
+                _GENRE_OPTIONS,
+                value=init_g,
+                allow_blank=False,
+                id="genre-select",
+            )
             init_q = (
                 self.selected_quality
                 if any(v == self.selected_quality for _, v in _QUALITY_OPTIONS)
@@ -362,6 +398,8 @@ class FilmTuiApp(App[None]):
     def on_mount(self) -> None:
         if self.initial_query:
             self._run_search_worker(self.initial_query)
+        elif self.initial_genre:
+            self._load_genre_worker(self.initial_genre)
         else:
             self._load_category("trending")
 
@@ -487,6 +525,11 @@ class FilmTuiApp(App[None]):
     def _load_category(self, category: str) -> None:
         self.active_category = category
         self._set_active_category_button(category)
+        if self.selected_genre != "all":
+            self.selected_genre = "all"
+            self._suppress_genre_event = True
+            self.query_one("#genre-select", Select).value = "all"
+            self._suppress_genre_event = False
 
         if category == "watchlist":
             entries = self.watchlist.list_entries()
@@ -535,6 +578,31 @@ class FilmTuiApp(App[None]):
                 self._populate_movie_list, [], f"Gagal memuat {category}"
             )
             self.call_from_thread(self._set_status, f"Error katalog: {exc}")
+
+    @work(thread=True, exclusive=True, group="listing")
+    def _load_genre_worker(self, genre: str, country: str = "All") -> None:
+        self.call_from_thread(self._set_active_category_button, None)
+        label_extra = f" ({country})" if country != "All" else ""
+        self.call_from_thread(
+            self._set_status,
+            f"Memuat film genre '{genre}'{label_extra}...",
+        )
+        try:
+            items = self.provider.get_by_genre(genre, country=country)
+            self.call_from_thread(
+                self._populate_movie_list,
+                items,
+                f"Genre: {genre}{label_extra} ({len(items)} film)",
+            )
+            self.call_from_thread(
+                self._set_status,
+                f"Genre {genre}{label_extra} dimuat ({len(items)} film) • {platform_label(self.platform)}",
+            )
+        except Exception as exc:
+            self.call_from_thread(
+                self._populate_movie_list, [], f"Gagal memuat genre {genre}"
+            )
+            self.call_from_thread(self._set_status, f"Error genre: {exc}")
 
     @work(thread=True, exclusive=True, group="listing")
     def _run_search_worker(self, query: str) -> None:
@@ -743,6 +811,18 @@ class FilmTuiApp(App[None]):
         if q:
             self._run_search_worker(q)
 
+    @on(Select.Changed, "#genre-select")
+    def _on_genre_changed(self, event: Select.Changed) -> None:
+        if self._suppress_genre_event or event.value in (None, Select.BLANK):
+            return
+        val = str(event.value)
+        self.selected_genre = val
+        if val == "all":
+            self._load_category(self.active_category or "trending")
+        else:
+            country = "Indonesia" if self.active_category == "indonesia" else "All"
+            self._load_genre_worker(val, country=country)
+
     @on(Select.Changed, "#quality-select")
     def _on_quality_changed(self, event: Select.Changed) -> None:
         if event.value not in (None, Select.BLANK):
@@ -780,6 +860,11 @@ class FilmTuiApp(App[None]):
         inp = self.query_one("#search-input", Input)
         inp.focus()
 
+    def action_focus_genre(self) -> None:
+        sel = self.query_one("#genre-select", Select)
+        sel.focus()
+        sel.action_show_overlay()
+
     def action_play_selected(self) -> None:
         if self.selected_movie:
             self._playback_worker(self.selected_movie, download=False)
@@ -803,7 +888,10 @@ class FilmTuiApp(App[None]):
 
     def action_reload_current(self) -> None:
         q = self.query_one("#search-input", Input).value.strip()
-        if q and self.active_category is None:
+        if self.selected_genre != "all":
+            country = "Indonesia" if self.active_category == "indonesia" else "All"
+            self._load_genre_worker(self.selected_genre, country=country)
+        elif q and self.active_category is None:
             self._run_search_worker(q)
         else:
             self._load_category(self.active_category or "trending")
@@ -839,6 +927,7 @@ def run_tui(
     sync_mirrors: bool = False,
     verify_streams: bool | None = None,
     initial_query: str = "",
+    initial_genre: str = "",
     initial_quality: str | None = None,
     debug: bool = False,
 ) -> int:
@@ -850,6 +939,7 @@ def run_tui(
         sync_mirrors=sync_mirrors,
         verify_streams=verify_streams,
         initial_query=initial_query,
+        initial_genre=initial_genre,
         initial_quality=initial_quality,
         debug=debug,
     )

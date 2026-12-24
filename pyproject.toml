@@ -20,6 +20,7 @@ playwright = ["playwright>=1.45.0"]
 
 [project.scripts]
 film-cli = "main:main"
+film-tui = "main:main_tui"
 
 [tool.setuptools]
 py-modules = [

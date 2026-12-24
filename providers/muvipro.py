@@ -191,6 +191,45 @@ class MuviproProvider(BaseProvider):
         self.debug.log(self.name.upper(), f"Katalog '{category}' -> {len(items)} film")
         return items
 
+    _GENRE_SLUGS: dict[str, str] = {
+        "action": "action",
+        "aksi": "action",
+        "comedy": "comedy",
+        "komedi": "comedy",
+        "horror": "horror",
+        "horor": "horror",
+        "drama": "drama",
+        "romance": "romance",
+        "romantis": "romance",
+        "thriller": "thriller",
+        "sci-fi": "sci-fi",
+        "scifi": "sci-fi",
+        "animation": "animation",
+        "animasi": "animation",
+        "anime": "anime",
+        "adventure": "adventure",
+        "petualangan": "adventure",
+        "crime": "crime",
+        "kriminal": "crime",
+        "fantasy": "fantasy",
+        "fantasi": "fantasy",
+        "mystery": "mystery",
+        "misteri": "mystery",
+    }
+
+    def get_by_genre(
+        self, genre: str, *, country: str = "All", page: int = 1
+    ) -> list[MovieItem]:
+        slug = self._GENRE_SLUGS.get(
+            genre.strip().lower(), re.sub(r"\s+", "-", genre.strip().lower())
+        )
+        prefix = "category" if self.name == "indomax" else "genre"
+        path = f"/{prefix}/{slug}/" if page <= 1 else f"/{prefix}/{slug}/page/{page}/"
+        base_url, resp = self._get_with_failover(path)
+        items = self._parse_cards(resp.text, base_url)
+        self.debug.log(self.name.upper(), f"Genre '{slug}' -> {len(items)} film")
+        return items
+
     def search(self, query: str) -> list[MovieItem]:
         path = self.search_path.format(query=quote_plus(query.strip()))
         base_url, resp = self._get_with_failover(path)

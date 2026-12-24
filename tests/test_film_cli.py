@@ -723,6 +723,31 @@ class TestTuiApp(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.1)
                 self.assertEqual(len(app.current_items), 1)
 
+    async def test_tui_genre_filter(self) -> None:
+        from tui import FilmTuiApp
+
+        horror_movie = MovieItem(
+            title="Cek Khodam",
+            url="https://moviebox/cek-khodam",
+            year="2026",
+            quality="HD",
+            provider="moviebox",
+        )
+        dummy = _DummyProvider("moviebox", [], [])
+        dummy.get_by_genre = lambda genre, country="All", page=1: [horror_movie]  # type: ignore[method-assign]
+        dummy.get_details = lambda url: MovieDetails(title="Cek Khodam", url=url)  # type: ignore[method-assign]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = AppConfig(
+                history_file=str(Path(tmpdir) / "history.json"),
+                watchlist_file=str(Path(tmpdir) / "watchlist.json"),
+            )
+            app = FilmTuiApp(cfg, provider=dummy, initial_genre="Horror")
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause(0.25)
+                self.assertEqual(len(app.current_items), 1)
+                self.assertEqual(app.current_items[0].title, "Cek Khodam")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

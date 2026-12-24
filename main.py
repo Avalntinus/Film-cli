@@ -382,6 +382,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Judul film yang ingin dicari (kosongkan untuk input interaktif).",
     )
     parser.add_argument(
+        "-g",
+        "--genre",
+        help="Filter film berdasarkan genre (contoh: action, horror, comedy, drama, romance, sci-fi, thriller, animation).",
+    )
+    parser.add_argument(
         "-q",
         "--quality",
         help="Preferensi kualitas stream (contoh: 1080p, 720p, 480p, best).",
@@ -483,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
     launch_tui = args.tui or (
         not args.cli
         and not args.query
+        and not args.genre
         and not args.url
         and not args.download
         and sys.stdin.isatty()
@@ -500,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
                 sync_mirrors=args.sync_mirrors,
                 verify_streams=False if args.no_verify else None,
                 initial_query=" ".join(args.query).strip(),
+                initial_genre=(args.genre or "").strip(),
                 initial_quality=args.quality,
                 debug=args.debug,
             )
@@ -527,6 +534,28 @@ def main(argv: list[str] | None = None) -> int:
     chosen_movie: MovieItem | None = None
     if args.url:
         chosen_movie = MovieItem(title="", url=args.url, provider=args.provider or "")
+    elif args.genre and not args.query:
+        genre_q = args.genre.strip()
+        print(f"Memuat film genre '{genre_q}'...")
+        try:
+            results = provider.get_by_genre(genre_q)
+        except Exception as exc:
+            print(f"Gagal memuat genre '{genre_q}': {exc}", file=sys.stderr)
+            return 1
+        if not results:
+            print(f"Tidak ditemukan film untuk genre '{genre_q}'.")
+            return 1
+        is_multi = isinstance(provider, AutoProvider)
+        chosen_movie = select_item(
+            results,
+            label_fn=lambda m: m.display_label(show_provider=is_multi),
+            prompt=f"Genre {genre_q} >",
+            header=f"Film Genre {genre_q.title()} ({len(results)} hasil)",
+            fzf_path=config.fzf_path,
+            use_fzf=not args.no_fzf,
+        )
+        if not chosen_movie:
+            return 0
     else:
         query = " ".join(args.query).strip()
         if not query:
@@ -639,6 +668,14 @@ def main(argv: list[str] | None = None) -> int:
         start_seconds=start_seconds,
         debug=debug,
     )
+
+
+def main_tui(argv: list[str] | None = None) -> int:
+    """Entry point shortcut untuk perintah `film-tui`."""
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    if "--tui" not in raw_args:
+        raw_args = ["--tui"] + raw_args
+    return main(raw_args)
 
 
 if __name__ == "__main__":

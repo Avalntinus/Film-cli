@@ -155,6 +155,45 @@ class AutoProvider(BaseProvider):
 
         return results
 
+    def get_by_genre(
+        self, genre: str, *, country: str = "All", page: int = 1
+    ) -> list[MovieItem]:
+        """Mengambil daftar film berdasarkan genre secara paralel + failover otomatis."""
+        results: list[MovieItem] = []
+        seen_urls: set[str] = set()
+        candidates = self.providers[:3] if len(self.providers) >= 3 else list(self.providers)
+
+        def run_genre(p: BaseProvider) -> tuple[str, list[MovieItem]]:
+            try:
+                return p.name, p.get_by_genre(genre, country=country, page=page)
+            except Exception as exc:
+                self.debug.log("AUTO", f"Genre '{genre}' di [{p.name}] gagal: {exc}")
+                return p.name, []
+
+        with ThreadPoolExecutor(max_workers=max(1, len(candidates))) as pool:
+            futs = [pool.submit(run_genre, p) for p in candidates]
+            by_provider: dict[str, list[MovieItem]] = {}
+            for fut in as_completed(futs):
+                pname, items = fut.result()
+                by_provider[pname] = items
+
+        for p in candidates:
+            for it in by_provider.get(p.name, []):
+                if it.url not in seen_urls:
+                    seen_urls.add(it.url)
+                    results.append(it)
+
+        if not results:
+            for p in self.providers[3:]:
+                try:
+                    items = p.get_by_genre(genre, country=country, page=page)
+                    if items:
+                        return items
+                except Exception as exc:
+                    self.debug.log("AUTO", f"Fallback genre [{p.name}] gagal: {exc}")
+
+        return results
+
     def get_details(self, url: str, *, provider_name: str | None = None) -> MovieDetails:
         sub = self.get_subprovider(provider_name, url)
         return sub.get_details(url)

@@ -89,14 +89,18 @@ film-cli
 ## Cara Penggunaan
 
 ```bash
-# Buka antarmuka TUI penuh (Trending, Film Indo, Search, Watchlist, Riwayat)
+# Buka antarmuka TUI penuh (Trending, Film Indo, Genre [g], Search [/], Watchlist, Riwayat)
+film-tui
+# atau:
 film-cli
 
-# Buka TUI langsung dengan hasil pencarian tertentu
-film-cli --tui "Dune"
+# Buka TUI langsung dengan hasil pencarian atau genre tertentu
+film-tui "Dune"
+film-tui -g horror
 
-# Mode CLI cepat ala ani-cli (cari -> pilih via fzf -> putar mpv)
+# Mode CLI cepat ala ani-cli (cari / filter genre -> pilih via fzf -> putar mpv)
 film-cli "Agak Laen"
+film-cli -g action -q 720p
 film-cli "Interstellar" -q 720p
 
 # Unduh film + subtitle Indonesia via yt-dlp / ffmpeg

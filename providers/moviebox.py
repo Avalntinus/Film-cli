@@ -168,6 +168,67 @@ class MovieBoxProvider(BaseProvider):
         self.debug.log("MOVIEBOX", f"Katalog '{category}' -> {len(items)} film")
         return items
 
+    _GENRE_ALIASES: dict[str, str] = {
+        "action": "Action",
+        "aksi": "Action",
+        "comedy": "Comedy",
+        "komedi": "Comedy",
+        "horror": "Horror",
+        "horor": "Horror",
+        "drama": "Drama",
+        "romance": "Romance",
+        "romantis": "Romance",
+        "thriller": "Thriller",
+        "sci-fi": "Sci-Fi",
+        "scifi": "Sci-Fi",
+        "animation": "Animation",
+        "animasi": "Animation",
+        "anime": "Anime",
+        "adventure": "Adventure",
+        "petualangan": "Adventure",
+        "crime": "Crime",
+        "kriminal": "Crime",
+        "fantasy": "Fantasy",
+        "fantasi": "Fantasy",
+        "mystery": "Mystery",
+        "misteri": "Mystery",
+    }
+
+    def get_by_genre(
+        self, genre: str, *, country: str = "All", page: int = 1
+    ) -> list[MovieItem]:
+        norm = self._GENRE_ALIASES.get(genre.strip().lower(), genre.strip().title())
+        headers = self._base_headers()
+        headers["Authorization"] = ""
+        headers["X-Client-Token"] = self._client_time_token()
+        resp = self.http.post_json(
+            f"{self.api_base}/wefeed-h5api-bff/subject/filter",
+            payload={
+                "tabId": 2,
+                "classify": "All",
+                "country": country or "All",
+                "genre": norm,
+                "sort": "Hottest",
+                "year": "All",
+                "page": page,
+                "perPage": 24,
+            },
+            referer=f"{self.main_url}/",
+            headers=headers,
+            timeout=12,
+        )
+        if resp.status_code >= 400 or not resp.text.strip():
+            return []
+        try:
+            root = json.loads(resp.text)
+        except json.JSONDecodeError:
+            return []
+        data = root.get("data") or {}
+        raw_list = data.get("items") or data.get("subjectList") or []
+        items = self._parse_subject_items(raw_list if isinstance(raw_list, list) else [])
+        self.debug.log("MOVIEBOX", f"Genre '{norm}' (country={country}) -> {len(items)} film")
+        return items
+
     def search(self, query: str) -> list[MovieItem]:
         token = self._get_bearer_token()
         if not token:
