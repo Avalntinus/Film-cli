@@ -1,0 +1,45 @@
+{
+  "active_provider": "auto",
+  "provider_order": [
+    "moviebox",
+    "ngefilm",
+    "indomax",
+    "savefilm",
+    "blurayufr"
+  ],
+  "auto_sync_mirrors": true,
+  "mirror_registry_url": "https://raw.githubusercontent.com/Asm0d3usX/CloudX/builds/Website.json",
+  "mirror_cache_ttl_hours": 6,
+  "provider_mirrors": {
+    "moviebox": ["https://themoviebox.org"],
+    "ngefilm": ["https://new39.ngefilm.site"],
+    "indomax": ["https://idmxl.ink", "https://akses19.indomax21.xyz"],
+    "savefilm": ["https://new13.savefilm21info.com"],
+    "blurayufr": ["https://blurayufr.site"]
+  },
+  "mirrors": [
+    "https://new39.ngefilm.site",
+    "https://idmxl.ink",
+    "https://new13.savefilm21info.com",
+    "https://blurayufr.site"
+  ],
+  "verify_streams": true,
+  "quality": "720p",
+  "subtitle_lang": ["id", "ind", "indonesia", "indonesian"],
+  "mpv_path": "mpv",
+  "mpv_extra_args": [
+    "--hwdec=auto-safe",
+    "--save-position-on-quit=no"
+  ],
+  "fzf_path": "fzf",
+  "yt_dlp_path": "yt-dlp",
+  "ffmpeg_path": "ffmpeg",
+  "download_dir": "~/Videos/film-cli",
+  "history_file": "~/.local/share/film-cli/history.json",
+  "mirrors_cache_file": "~/.local/share/film-cli/mirrors_cache.json",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
+  "impersonate": "chrome",
+  "timeout": 15,
+  "use_playwright_fallback": false,
+  "playwright_timeout_ms": 20000
+}

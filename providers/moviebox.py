@@ -1,0 +1,430 @@
+"""Provider MovieBox (JSON REST API) — film & serial Indonesia, Barat, Korea, China, Anime + sub-Indo."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from providers.base import (
+    BaseProvider,
+    DebugLogger,
+    EmbedServer,
+    EpisodeItem,
+    HttpClient,
+    MovieDetails,
+    MovieItem,
+    StreamSource,
+    SubtitleTrack,
+)
+from providers.embed_extractor import sort_subtitles
+
+
+class MovieBoxProvider(BaseProvider):
+    """Adapter Python untuk API MovieBox (themoviebox.org / h5-api.aoneroom.com)."""
+
+    name = "moviebox"
+    main_url = "https://themoviebox.org"
+    api_base = "https://h5-api.aoneroom.com"
+    play_referer_origin = "https://123movienow.cc"
+
+    def __init__(
+        self,
+        http: HttpClient,
+        *,
+        preferred_sub_langs: list[str] | None = None,
+        debug: DebugLogger | None = None,
+    ) -> None:
+        super().__init__(http, debug=debug)
+        self.preferred_sub_langs = preferred_sub_langs or [
+            "id",
+            "ind",
+            "indonesia",
+            "indonesian",
+        ]
+        self._bearer_token: str | None = None
+
+    @staticmethod
+    def _client_time_token() -> str:
+        ts = int(time.time())
+        rev = str(ts)[::-1]
+        md5_hex = hashlib.md5(rev.encode("utf-8")).hexdigest()
+        return f"{ts},{md5_hex}"
+
+    def _base_headers(self) -> dict[str, str]:
+        return {
+            "Accept": "application/json",
+            "X-Client-Info": '{"timezone":"Asia/Jakarta"}',
+            "X-Request-Lang": "en",
+        }
+
+    def _get_bearer_token(self) -> str:
+        if self._bearer_token:
+            return self._bearer_token
+        headers = self._base_headers()
+        headers["Authorization"] = ""
+        headers["X-Client-Token"] = self._client_time_token()
+        resp = self.http.get(
+            f"{self.api_base}/wefeed-h5api-bff/home?host=themoviebox.org",
+            referer=f"{self.main_url}/",
+            headers=headers,
+            timeout=12,
+        )
+        x_user = resp.headers.get("x-user", "")
+        if x_user:
+            try:
+                tok = str(json.loads(x_user).get("token") or "")
+                if tok:
+                    self._bearer_token = tok
+            except json.JSONDecodeError:
+                pass
+        return self._bearer_token or ""
+
+    def _api_get(self, path: str) -> dict[str, Any]:
+        headers = self._base_headers()
+        headers["Authorization"] = ""
+        headers["X-Client-Token"] = self._client_time_token()
+        resp = self.http.get(
+            f"{self.api_base}{path}",
+            referer=f"{self.main_url}/",
+            headers=headers,
+            timeout=12,
+        )
+        if resp.status_code >= 400 or not resp.text.strip():
+            return {}
+        try:
+            data = json.loads(resp.text)
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+
+    @staticmethod
+    def _detail_path_from_url(url: str) -> str:
+        clean = url.split("?", 1)[0].rstrip("/")
+        return clean.rsplit("/", 1)[-1]
+
+    @staticmethod
+    def _to_int(val: Any) -> int | None:
+        try:
+            return int(float(val))
+        except (TypeError, ValueError):
+            return None
+
+    def search(self, query: str) -> list[MovieItem]:
+        token = self._get_bearer_token()
+        if not token:
+            self.debug.log("MOVIEBOX", "Gagal mendapatkan bearer token dari /home")
+            return []
+
+        headers = self._base_headers()
+        headers["Authorization"] = f"Bearer {token}"
+
+        resp = self.http.post_json(
+            f"{self.api_base}/wefeed-h5api-bff/subject/search",
+            payload={
+                "keyword": query.strip(),
+                "page": 1,
+                "perPage": 24,
+                "subjectType": 0,
+            },
+            referer=f"{self.main_url}/",
+            headers=headers,
+            timeout=12,
+        )
+        if resp.status_code >= 400 or not resp.text.strip():
+            return []
+
+        try:
+            root = json.loads(resp.text)
+        except json.JSONDecodeError:
+            return []
+
+        items_raw = (root.get("data") or {}).get("items") or []
+        results: list[MovieItem] = []
+        seen: set[str] = set()
+
+        for item in items_raw:
+            if not isinstance(item, dict):
+                continue
+            detail_path = str(item.get("detailPath") or "").strip()
+            title = str(item.get("title") or "").strip()
+            if not detail_path or not title or detail_path in seen:
+                continue
+            seen.add(detail_path)
+
+            year = str(item.get("releaseDate") or "")[:4]
+            if not year.isdigit():
+                year = ""
+            rating_val = item.get("imdbRatingValue")
+            rating = str(rating_val) if rating_val not in (None, "", "0", 0) else ""
+            stype = self._to_int(item.get("subjectType"))
+            quality = "Series" if stype in (2, 3) else "HD"
+            cover = item.get("cover") if isinstance(item.get("cover"), dict) else {}
+            poster = str(cover.get("url") or "")
+
+            results.append(
+                MovieItem(
+                    title=title,
+                    url=f"{self.main_url}/moviesDetail/{detail_path}",
+                    year=year,
+                    quality=quality,
+                    rating=rating,
+                    poster=poster,
+                    provider=self.name,
+                )
+            )
+
+        self.debug.log("MOVIEBOX", f"Pencarian '{query}' -> {len(results)} hasil")
+        return results
+
+    def get_details(self, url: str) -> MovieDetails:
+        detail_path = self._detail_path_from_url(url)
+        root = self._api_get(f"/wefeed-h5api-bff/detail?detailPath={detail_path}")
+        data = root.get("data") or {}
+        subject = data.get("subject") or {}
+        resource = data.get("resource") or {}
+
+        title = str(subject.get("title") or detail_path)
+        subject_id = str(subject.get("subjectId") or "")
+        year = str(subject.get("releaseDate") or "")[:4]
+        if not year.isdigit():
+            year = ""
+        rating = str(subject.get("imdbRatingValue") or "")
+        synopsis = str(subject.get("description") or "")
+        genres_raw = str(subject.get("genre") or "")
+        genres = [g.strip() for g in genres_raw.split(",") if g.strip()]
+
+        dubs = [d for d in (subject.get("dubs") or []) if isinstance(d, dict)]
+        seasons = [s for s in (resource.get("seasons") or []) if isinstance(s, dict)]
+        is_series = bool(seasons) and (self._to_int(seasons[0].get("maxEp")) or 0) > 1
+
+        episodes: list[EpisodeItem] = []
+        if is_series and "ep=" not in url:
+            primary_dub = next(
+                (d for d in dubs if self._to_int(d.get("type")) in (0, 5)),
+                dubs[0] if dubs else None,
+            )
+            dub_sid = str((primary_dub or {}).get("subjectId") or subject_id)
+            for season in seasons:
+                s_num = self._to_int(season.get("se"))
+                if s_num is None:
+                    continue
+                all_ep = str(season.get("allEp") or "").strip()
+                if all_ep:
+                    ep_nums = [
+                        int(x.strip())
+                        for x in all_ep.split(",")
+                        if x.strip().isdigit()
+                    ]
+                else:
+                    max_ep = self._to_int(season.get("maxEp")) or 0
+                    ep_nums = list(range(1, max_ep + 1))
+
+                for ep in ep_nums:
+                    ep_url = (
+                        f"{self.main_url}/moviesDetail/{detail_path}"
+                        f"?sid={dub_sid}&se={s_num}&ep={ep}"
+                    )
+                    episodes.append(
+                        EpisodeItem(
+                            title=f"Episode {ep}",
+                            url=ep_url,
+                            season=s_num,
+                            episode=ep,
+                        )
+                    )
+
+        servers: list[EmbedServer] = []
+        if not episodes:
+            servers.append(EmbedServer(name="MovieBox API", url=url))
+
+        return MovieDetails(
+            title=title,
+            url=url,
+            year=year,
+            rating=rating,
+            synopsis=synopsis,
+            genres=genres,
+            servers=servers,
+            episodes=episodes,
+        )
+
+    def _fetch_captions(
+        self,
+        stream_id: str,
+        dub_id: str,
+        detail_path: str,
+        headers: dict[str, str],
+    ) -> list[SubtitleTrack]:
+        if not stream_id:
+            return []
+        try:
+            resp = self.http.get(
+                f"{self.api_base}/wefeed-h5api-bff/subject/caption"
+                f"?format=MP4&id={stream_id}&subjectId={dub_id}&detailPath={detail_path}",
+                referer=headers.get("Referer", f"{self.play_referer_origin}/"),
+                headers={k: v for k, v in headers.items() if k.lower() != "referer"},
+                timeout=10,
+            )
+            if resp.status_code >= 400 or not resp.text.strip():
+                return []
+            root = json.loads(resp.text)
+            captions = (root.get("data") or {}).get("captions") or []
+        except Exception as exc:
+            self.debug.log("MOVIEBOX", f"Gagal mengambil subtitle: {exc}")
+            return []
+
+        tracks: list[SubtitleTrack] = []
+        for cap in captions:
+            if not isinstance(cap, dict):
+                continue
+            cap_url = str(cap.get("url") or "").strip()
+            if not cap_url.startswith("http"):
+                continue
+            lan_name = str(cap.get("lanName") or cap.get("lan") or "Subtitle").strip()
+            lan_code = str(cap.get("lan") or lan_name).strip().lower()
+            if "ind" in lan_name.lower() or lan_code in ("id", "in", "ind"):
+                lan_code = "id"
+            tracks.append(SubtitleTrack(url=cap_url, language=lan_code, label=lan_name))
+
+        return sort_subtitles(tracks, self.preferred_sub_langs)
+
+    def get_streams(self, url: str) -> list[StreamSource]:
+        detail_path = self._detail_path_from_url(url)
+        qs = parse_qs(urlparse(url).query)
+        sid = (qs.get("sid") or qs.get("id") or [""])[0]
+        se = (qs.get("se") or qs.get("detailSe") or ["0"])[0]
+        ep = (qs.get("ep") or qs.get("detailEp") or ["0"])[0]
+
+        det_root = self._api_get(f"/wefeed-h5api-bff/detail?detailPath={detail_path}")
+        det_data = det_root.get("data") or {}
+        det_subject = det_data.get("subject") or {}
+        det_resource = det_data.get("resource") or {}
+
+        subject_id = sid or str(det_subject.get("subjectId") or "")
+        if not subject_id:
+            return []
+
+        if se == "0" and ep == "0":
+            seasons = [s for s in (det_resource.get("seasons") or []) if isinstance(s, dict)]
+            if seasons:
+                first_se = self._to_int(seasons[0].get("se")) or 0
+                first_max = self._to_int(seasons[0].get("maxEp")) or 0
+                if first_se >= 1:
+                    se = str(first_se)
+                    ep = "1" if first_max >= 1 else "0"
+
+        dubs = [d for d in (det_subject.get("dubs") or []) if isinstance(d, dict)]
+        if not dubs:
+            dubs = [{"subjectId": subject_id, "lanName": "Original"}]
+        else:
+            # Prioritaskan Original / Indonesian dub terlebih dahulu agar cepat
+            dubs.sort(
+                key=lambda d: (
+                    0
+                    if "original" in str(d.get("lanName", "")).lower()
+                    else (1 if "ind" in str(d.get("lanName", "")).lower() else 2)
+                )
+            )
+
+        results: list[StreamSource] = []
+        seen_urls: set[str] = set()
+
+        for dub in dubs[:2]:
+            dub_id = str(dub.get("subjectId") or "")
+            dub_name = str(dub.get("lanName") or "Original")
+            if not dub_id:
+                continue
+
+            configs = [(se, ep)]
+            if (se, ep) == ("0", "0"):
+                configs.append(("1", "1"))
+            else:
+                configs.append(("0", "0"))
+
+            for cur_se, cur_ep in configs:
+                spa_referer = (
+                    f"{self.play_referer_origin}/spa/videoPlayPage/movies/{detail_path}"
+                    f"?id={dub_id}&type=/movie/detail&detailSe={cur_se}&detailEp={cur_ep}&lang=en"
+                )
+                req_headers = {
+                    "Accept": "application/json",
+                    "X-Client-Info": '{"timezone":"Asia/Jakarta"}',
+                    "X-Vip-Restrict": "0",
+                    "Referer": spa_referer,
+                }
+                resp = self.http.get(
+                    f"{self.api_base}/wefeed-h5api-bff/subject/play"
+                    f"?subjectId={dub_id}&se={cur_se}&ep={cur_ep}"
+                    f"&detailPath={detail_path}&streamSignType=0",
+                    referer=spa_referer,
+                    headers={k: v for k, v in req_headers.items() if k != "Referer"},
+                    timeout=12,
+                )
+                if resp.status_code >= 400 or not resp.text.strip():
+                    continue
+                try:
+                    play_root = json.loads(resp.text)
+                except json.JSONDecodeError:
+                    continue
+
+                play_data = play_root.get("data") or {}
+                if not play_data.get("hasResource"):
+                    continue
+
+                raw_all = (
+                    list(play_data.get("streams") or [])
+                    + list(play_data.get("hls") or [])
+                    + list(play_data.get("dash") or [])
+                )
+                if not raw_all:
+                    continue
+
+                # Ambil daftar subtitle satu kali dari stream pertama yang memiliki id
+                first_stream_id = next(
+                    (str(item.get("id")) for item in raw_all if isinstance(item, dict) and item.get("id")),
+                    "",
+                )
+                captions = self._fetch_captions(first_stream_id, dub_id, detail_path, req_headers)
+
+                for item in raw_all:
+                    if not isinstance(item, dict):
+                        continue
+                    stream_url = str(item.get("url") or "").strip()
+                    if not stream_url.startswith("http") or stream_url in seen_urls:
+                        continue
+                    seen_urls.add(stream_url)
+
+                    res = str(item.get("resolutions") or "").strip()
+                    if res.isdigit():
+                        quality = f"{res}p"
+                    else:
+                        qm = re.search(r"(2160|1080|720|480|360)", f"{res} {stream_url}")
+                        quality = f"{qm.group(1)}p" if qm else "auto"
+
+                    stype = "hls" if ".m3u8" in stream_url.lower() else "mp4"
+                    label = f"MovieBox ({dub_name})" if len(dubs) > 1 else "MovieBox"
+                    results.append(
+                        StreamSource(
+                            url=stream_url,
+                            quality=quality,
+                            server_name=label,
+                            stream_type=stype,
+                            referer=f"{self.play_referer_origin}/",
+                            user_agent=self.http.user_agent,
+                            headers={"Origin": self.play_referer_origin},
+                            subtitles=list(captions),
+                        )
+                    )
+                    self.debug.log(
+                        "MOVIEBOX",
+                        f"Stream [{quality}|{stype}] {stream_url[:80]} (subs={len(captions)})",
+                    )
+
+                if results:
+                    break
+
+        return results

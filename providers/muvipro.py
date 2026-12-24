@@ -1,0 +1,318 @@
+"""Provider keluarga tema Muvipro WordPress (Ngefilm, Indomax, Savefilm, BlurayUFR)."""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import quote_plus, urljoin
+
+from providers.base import (
+    BaseProvider,
+    DebugLogger,
+    EmbedServer,
+    EpisodeItem,
+    HttpClient,
+    HttpResponse,
+    MovieDetails,
+    MovieItem,
+    StreamSource,
+    SubtitleTrack,
+)
+from providers.embed_extractor import EmbedExtractor, sort_subtitles
+
+_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+_CLEAN_PREFIX_RE = re.compile(
+    r"^(?:Permalink\s+(?:ke|to):|Nonton(?:\s+Film)?)\s*", re.IGNORECASE
+)
+_CLEAN_SUFFIX_RE = re.compile(
+    r"\s*Sub(?:title)?\s*Indo(?:nesia)?.*$", re.IGNORECASE
+)
+
+
+def _make_soup(html_text: str):
+    from bs4 import BeautifulSoup  # type: ignore
+
+    try:
+        return BeautifulSoup(html_text, "lxml")
+    except Exception:
+        return BeautifulSoup(html_text, "html.parser")
+
+
+def _clean_title(raw: str) -> str:
+    txt = _CLEAN_PREFIX_RE.sub("", raw or "")
+    txt = _CLEAN_SUFFIX_RE.sub("", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _abs_url(raw: str, base_url: str) -> str:
+    val = (raw or "").strip()
+    if not val or val.startswith(("#", "javascript:")):
+        return ""
+    if val.startswith("//"):
+        return f"https:{val}"
+    return urljoin(base_url, val)
+
+
+class MuviproProvider(BaseProvider):
+    """Scraper untuk situs film sub-Indo berbasis tema Muvipro (Ngefilm/Indomax/Savefilm/BlurayUFR)."""
+
+    def __init__(
+        self,
+        name: str,
+        http: HttpClient,
+        mirrors: list[str],
+        *,
+        search_path: str = "/?s={query}&post_type[]=post&post_type[]=tv",
+        preferred_sub_langs: list[str] | None = None,
+        use_playwright: bool = False,
+        playwright_timeout_ms: int = 20000,
+        debug: DebugLogger | None = None,
+    ) -> None:
+        super().__init__(http, debug=debug)
+        self.name = name
+        self.mirrors = [m.rstrip("/") for m in mirrors if m]
+        self.active_mirror = self.mirrors[0] if self.mirrors else ""
+        self.search_path = search_path
+        self.preferred_sub_langs = preferred_sub_langs or [
+            "id",
+            "ind",
+            "indonesia",
+            "indonesian",
+        ]
+        self.extractor = EmbedExtractor(
+            http,
+            preferred_sub_langs=self.preferred_sub_langs,
+            use_playwright=use_playwright,
+            playwright_timeout_ms=playwright_timeout_ms,
+            debug=self.debug,
+        )
+
+    def _get_with_failover(self, path: str) -> tuple[str, HttpResponse]:
+        if not self.mirrors:
+            raise RuntimeError(f"Tidak ada mirror dikonfigurasi untuk provider '{self.name}'.")
+
+        ordered = (
+            [self.active_mirror] + [m for m in self.mirrors if m != self.active_mirror]
+            if self.active_mirror
+            else list(self.mirrors)
+        )
+        errors: list[str] = []
+        for mirror in ordered:
+            url = f"{mirror}{path}" if path.startswith("/") else f"{mirror}/{path}"
+            self.debug.log(self.name.upper(), f"GET {url}")
+            try:
+                resp = self.http.get(url, referer=f"{mirror}/", timeout=min(self.http.timeout, 12))
+            except Exception as exc:
+                errors.append(f"{mirror}: {exc}")
+                continue
+            if 200 <= resp.status_code < 400 and resp.text.strip():
+                # Simpan domain final (berguna untuk redirect seperti idmxl.ink -> akses19.indomax21.xyz)
+                from urllib.parse import urlparse
+
+                parsed = urlparse(resp.url)
+                if parsed.scheme and parsed.netloc:
+                    self.active_mirror = f"{parsed.scheme}://{parsed.netloc}"
+                return self.active_mirror, resp
+            errors.append(f"{mirror}: HTTP {resp.status_code}")
+
+        raise RuntimeError(f"Provider '{self.name}' gagal: " + "; ".join(errors))
+
+    def search(self, query: str) -> list[MovieItem]:
+        path = self.search_path.format(query=quote_plus(query.strip()))
+        base_url, resp = self._get_with_failover(path)
+        soup = _make_soup(resp.text)
+
+        cards = soup.select(
+            "article.item-infinite, article.item, #gmr-main-load article, .gmr-box-content article"
+        )
+        items: list[MovieItem] = []
+        seen: set[str] = set()
+
+        for card in cards:
+            link_el = card.select_one(
+                "h2.entry-title a, .entry-title a, .content-thumbnail a, a[href]"
+            )
+            if not link_el:
+                continue
+            href = _abs_url(str(link_el.get("href", "")), base_url)
+            if not href or href in seen:
+                continue
+
+            title_node = card.select_one(".entry-title a, .entry-title, h2 a, h2")
+            raw_title = (
+                title_node.get_text(" ", strip=True)
+                if title_node
+                else str(link_el.get("title") or "")
+            )
+            if not raw_title:
+                img = card.select_one("img")
+                raw_title = str(img.get("alt") or "") if img else ""
+
+            title = _clean_title(raw_title)
+            if not title:
+                continue
+
+            ym = _YEAR_RE.search(title)
+            year = ym.group(1) if ym else ""
+            qual_el = card.select_one(".gmr-quality-item a, .gmr-quality-item, .gmr-qual")
+            quality = qual_el.get_text(" ", strip=True) if qual_el else ""
+            if not quality and ("/tv/" in href or card.select_one(".gmr-numbeps")):
+                quality = "Series"
+            rat_el = card.select_one(".gmr-rating-item")
+            rating = rat_el.get_text(" ", strip=True) if rat_el else ""
+
+            seen.add(href)
+            items.append(
+                MovieItem(
+                    title=title,
+                    url=href,
+                    year=year,
+                    quality=quality,
+                    rating=rating,
+                    provider=self.name,
+                )
+            )
+
+        self.debug.log(self.name.upper(), f"Pencarian '{query}' -> {len(items)} hasil")
+        return items
+
+    def _extract_iframes_from_soup(self, soup, page_url: str) -> list[str]:
+        urls: list[str] = []
+        for iframe in soup.select(
+            ".gmr-embed-responsive iframe, .gmr-pagi-player iframe, "
+            "#muvipro_player_content_id iframe, .player-embed iframe"
+        ):
+            src = (
+                iframe.get("data-litespeed-src")
+                or iframe.get("data-src")
+                or iframe.get("src")
+                or ""
+            )
+            full = _abs_url(str(src), page_url)
+            if full and full.startswith("http") and "youtube.com" not in full.lower():
+                if full not in urls:
+                    urls.append(full)
+        return urls
+
+    def get_details(self, url: str) -> MovieDetails:
+        resp = self.http.get(
+            url,
+            referer=f"{self.active_mirror}/" if self.active_mirror else "",
+            timeout=12,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Gagal membuka {url}: HTTP {resp.status_code}")
+
+        page_url = resp.url or url
+        soup = _make_soup(resp.text)
+
+        raw_title = (
+            soup.select_one("h1.entry-title, h1").get_text(" ", strip=True)
+            if soup.select_one("h1.entry-title, h1")
+            else page_url
+        )
+        title = _clean_title(raw_title)
+        ym = _YEAR_RE.search(raw_title)
+        year = ym.group(1) if ym else ""
+
+        # Episode list jika serial TV
+        episodes: list[EpisodeItem] = []
+        seen_ep: set[str] = set()
+        for idx, a in enumerate(soup.select(".gmr-listseries a[href*='/eps/'], .vid-episodes a[href]"), start=1):
+            ep_url = _abs_url(str(a.get("href", "")), page_url)
+            if not ep_url or ep_url == page_url or ep_url in seen_ep:
+                continue
+            seen_ep.add(ep_url)
+            label = _clean_title(a.get_text(" ", strip=True) or str(a.get("title") or f"Episode {idx}"))
+            sm = re.search(r"S(\d+)\s*Eps?\s*(\d+)", label, re.IGNORECASE)
+            em = re.search(r"Eps?(?:isode)?\s*(\d+)", label, re.IGNORECASE)
+            episodes.append(
+                EpisodeItem(
+                    title=label or f"Episode {idx}",
+                    url=ep_url,
+                    season=int(sm.group(1)) if sm else 1,
+                    episode=int(sm.group(2)) if sm else (int(em.group(1)) if em else idx),
+                )
+            )
+
+        # Kumpulkan semua iframe dari halaman utama + tab ?player=N
+        servers: list[EmbedServer] = []
+        seen_embeds: set[str] = set()
+
+        def add_embeds(embeds: list[str], tab_name: str) -> None:
+            for emb in embeds:
+                if emb not in seen_embeds:
+                    seen_embeds.add(emb)
+                    host = emb.split("/")[2] if "://" in emb else emb
+                    servers.append(
+                        EmbedServer(
+                            name=f"{tab_name} ({host})",
+                            url=emb,
+                            headers={"Referer": page_url},
+                        )
+                    )
+
+        add_embeds(self._extract_iframes_from_soup(soup, page_url), "Player 1")
+
+        # Tab server tambahan (?player=2, ?player=3, dst.)
+        tab_urls: list[tuple[str, str]] = []
+        for idx, a in enumerate(soup.select(".muvipro-player-tabs a[href]"), start=1):
+            href = _abs_url(str(a.get("href", "")), page_url)
+            label = a.get_text(" ", strip=True) or f"Player {idx}"
+            if href and href != page_url and "player=" in href and all(href != u for _, u in tab_urls):
+                tab_urls.append((label, href))
+
+        for label, tab_url in tab_urls[:5]:
+            try:
+                tab_resp = self.http.get(tab_url, referer=page_url, timeout=10)
+                if tab_resp.status_code < 400:
+                    tab_soup = _make_soup(tab_resp.text)
+                    add_embeds(self._extract_iframes_from_soup(tab_soup, tab_url), label)
+            except Exception as exc:
+                self.debug.log(self.name.upper(), f"Gagal membuka tab {tab_url}: {exc}")
+
+        self.debug.log(
+            self.name.upper(),
+            f"Detail '{title}': {len(servers)} iframe server, {len(episodes)} episode",
+        )
+        return MovieDetails(
+            title=title,
+            url=page_url,
+            year=year,
+            servers=servers,
+            episodes=episodes,
+        )
+
+    def get_streams_from_server(
+        self,
+        server: EmbedServer,
+        *,
+        page_referer: str = "",
+        extra_subtitles: list[SubtitleTrack] | None = None,
+    ) -> list[StreamSource]:
+        streams = self.extractor.extract(
+            server.url,
+            server_name=f"{self.name}:{server.name}",
+            referer=server.headers.get("Referer") or page_referer,
+        )
+        for s in streams:
+            if extra_subtitles:
+                s.subtitles = sort_subtitles(
+                    s.subtitles + list(extra_subtitles), self.preferred_sub_langs
+                )
+        return streams
+
+    def get_streams(self, url: str) -> list[StreamSource]:
+        details = self.get_details(url)
+        all_streams: list[StreamSource] = []
+        seen: set[str] = set()
+        for server in details.servers:
+            extracted = self.get_streams_from_server(
+                server,
+                page_referer=details.url,
+                extra_subtitles=details.subtitles,
+            )
+            for st in extracted:
+                if st.url not in seen:
+                    seen.add(st.url)
+                    all_streams.append(st)
+        return all_streams
