@@ -266,7 +266,21 @@ class TestPlayerAndDownload(unittest.TestCase):
         self.assertIn("--force-media-title=Agak Laen (2024)", cmd)
         self.assertIn("--start=325", cmd)
         self.assertIn("--input-ipc-server=/tmp/test-mpv.sock", cmd)
+        self.assertIn(
+            "--demuxer-lavf-o=allowed_extensions=ALL,http_persistent=0,http_multiple=0", cmd
+        )
+        self.assertNotIn("--demuxer-lavf-format=hls", cmd)
         self.assertEqual(cmd[-1], "https://cdn.example.com/hls/720p.m3u8")
+
+        # Stream HLS tanpa ekstensi .m3u8 (mis. vidhide.org /hls/<token>) wajib pakai --demuxer-lavf-format=hls
+        extless_hls = StreamSource(
+            url="https://s1.vidhide.org/hls/abc123/index.txt",
+            quality="1080p",
+            stream_type="hls",
+            referer="https://vidhide.org/",
+        )
+        cmd_extless = build_mpv_command(extless_hls, self.config)
+        self.assertIn("--demuxer-lavf-format=hls", cmd_extless)
 
     def test_play_stream_invokes_mpv_subprocess(self) -> None:
         fake_proc = MagicMock()

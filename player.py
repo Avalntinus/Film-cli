@@ -76,6 +76,14 @@ def build_mpv_command(
     if ipc_socket_path:
         cmd.append(f"--input-ipc-server={ipc_socket_path}")
 
+    # Optimasi stabilitas HLS (cegah TLS keep-alive EOF & dukung segmen non-.ts seperti .jpg/.txt)
+    if stream.stream_type == "hls":
+        if ".m3u8" not in stream.url.lower():
+            cmd.append("--demuxer-lavf-format=hls")
+        cmd.append("--demuxer-lavf-o=allowed_extensions=ALL,http_persistent=0,http_multiple=0")
+        cmd.append("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
+        cmd.append("--network-timeout=15")
+
     cmd.extend(config.mpv_extra_args)
     cmd.append(stream.url)
     return cmd
