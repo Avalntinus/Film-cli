@@ -82,14 +82,17 @@ class AutoProvider(BaseProvider):
                         return p
         return self.providers[0]
 
-    def search(self, query: str) -> list[MovieItem]:
+    def search(self, query: str, page: int = 1) -> list[MovieItem]:
         """Mencari film ke semua provider aktif secara paralel."""
         self.last_search_errors.clear()
         all_results: list[MovieItem] = []
 
         def run_one(provider: BaseProvider) -> tuple[str, list[MovieItem], str | None]:
             try:
-                items = provider.search(query)
+                try:
+                    items = provider.search(query, page=page)  # type: ignore[call-arg]
+                except TypeError:
+                    items = provider.search(query) if page <= 1 else []
                 return provider.name, items, None
             except Exception as exc:
                 return provider.name, [], f"{type(exc).__name__}: {exc}"

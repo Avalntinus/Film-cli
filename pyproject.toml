@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "film-cli"
-version = "0.2.0"
+version = "0.2.1"
 description = "CLI & TUI lintas platform (Linux, Windows, Android Termux) untuk menonton film sub-Indo via mpv"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,7 @@ film-tui = "main:main_tui"
 py-modules = [
     "main",
     "tui",
+    "poster",
     "player",
     "history",
     "watchlist",

@@ -28,6 +28,7 @@ from player import (
     build_vlc_command,
     play_stream,
 )
+from poster import PosterRenderer
 from providers.auto import AutoProvider
 from providers.base import (
     BaseProvider,
@@ -365,10 +366,28 @@ class TestHistoryAndCli(unittest.TestCase):
         self.assertEqual(chosen_best.quality, "1080p")
 
         args = build_arg_parser().parse_args(
-            ["Agak", "Laen", "-q", "720p", "-d", "--debug", "--playwright"]
+            [
+                "Agak",
+                "Laen",
+                "-q",
+                "720p",
+                "-g",
+                "horror",
+                "--page",
+                "2",
+                "--sub-pick",
+                "--no-poster",
+                "-d",
+                "--debug",
+                "--playwright",
+            ]
         )
         self.assertEqual(args.query, ["Agak", "Laen"])
         self.assertEqual(args.quality, "720p")
+        self.assertEqual(args.genre, "horror")
+        self.assertEqual(args.page, 2)
+        self.assertTrue(args.sub_pick)
+        self.assertTrue(args.no_poster)
         self.assertTrue(args.download)
         self.assertTrue(args.debug)
         self.assertTrue(args.playwright)
@@ -677,6 +696,21 @@ class TestCrossPlatformAndWatchlist(unittest.TestCase):
             self.assertFalse(store.toggle(movie))
             self.assertEqual(len(store.list_entries()), 0)
 
+    def test_poster_halfblock_and_chafa_renderer(self) -> None:
+        # 2x2 pixel RGB24 (top row merah, bottom row biru) -> 1 baris berisi 2 blok '▀'
+        rgb = bytes([255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255])
+        ansi = PosterRenderer.rgb_bytes_to_halfblock_ansi(rgb, width=2, pixel_height=2)
+        self.assertIn("\x1b[38;2;255;0;0;48;2;0;0;255m▀", ansi)
+        self.assertEqual(ansi.count("▀"), 2)
+
+        fake_proc = MagicMock(returncode=0, stdout=b"\x1b[31m##\x1b[0m\n")
+        with (
+            patch("poster.shutil.which", return_value="/usr/bin/chafa"),
+            patch("poster.subprocess.run", return_value=fake_proc),
+        ):
+            out = PosterRenderer.render_bytes(b"fakeimg", width=10, height=5)
+        self.assertIn("##", out)
+
 
 @unittest.skipUnless(HAS_TEXTUAL, "textual belum terpasang")
 class TestTuiApp(unittest.IsolatedAsyncioTestCase):
@@ -742,11 +776,74 @@ class TestTuiApp(unittest.IsolatedAsyncioTestCase):
                 history_file=str(Path(tmpdir) / "history.json"),
                 watchlist_file=str(Path(tmpdir) / "watchlist.json"),
             )
-            app = FilmTuiApp(cfg, provider=dummy, initial_genre="Horror")
+            app = FilmTuiApp(cfg, provider=dummy, initial_genre="Horror", enable_poster=False)
             async with app.run_test(size=(120, 36)) as pilot:
                 await pilot.pause(0.25)
                 self.assertEqual(len(app.current_items), 1)
                 self.assertEqual(app.current_items[0].title, "Cek Khodam")
+
+    async def test_tui_pagination_and_stream_subtitle_pickers(self) -> None:
+        from textual.widgets import Select
+        from tui import FilmTuiApp
+
+        p1 = MovieItem(title="Film Hal 1", url="https://mb/f1", year="2025", provider="moviebox")
+        p2 = MovieItem(title="Film Hal 2", url="https://mb/f2", year="2026", provider="moviebox")
+        streams = [
+            StreamSource(
+                url="https://cdn/f1_1080.mp4",
+                quality="1080p",
+                server_name="MovieBox",
+                subtitles=[
+                    SubtitleTrack(url="https://cdn/id.srt", language="id", label="Indonesian"),
+                    SubtitleTrack(url="https://cdn/en.srt", language="en", label="English"),
+                ],
+            ),
+            StreamSource(
+                url="https://cdn/f1_720.mp4",
+                quality="720p",
+                server_name="MovieBox",
+                subtitles=[
+                    SubtitleTrack(url="https://cdn/id.srt", language="id", label="Indonesian"),
+                ],
+            ),
+        ]
+        dummy = _DummyProvider("moviebox", [p1], streams)
+        dummy.get_catalog = lambda category="trending", page=1: [p1] if page == 1 else [p2]  # type: ignore[method-assign]
+        dummy.get_details = lambda url: MovieDetails(title="Film Detail", url=url)  # type: ignore[method-assign]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = AppConfig(
+                history_file=str(Path(tmpdir) / "history.json"),
+                watchlist_file=str(Path(tmpdir) / "watchlist.json"),
+            )
+            app = FilmTuiApp(cfg, provider=dummy, enable_poster=False)
+            async with app.run_test(size=(120, 38)) as pilot:
+                await pilot.pause(0.25)
+                self.assertEqual(app.current_page, 1)
+                self.assertEqual(app.current_items[0].title, "Film Hal 1")
+
+                # Muat server & subtitle secara interaktif lewat shortcut 's'
+                await pilot.press("s")
+                await pilot.pause(0.25)
+                self.assertEqual(len(app.loaded_streams), 2)
+                self.assertFalse(app.query_one("#stream-select", Select).has_class("hidden"))
+                self.assertFalse(app.query_one("#subtitle-select", Select).has_class("hidden"))
+
+                chosen = app._selected_stream_with_chosen_sub()
+                self.assertIsNotNone(chosen)
+                self.assertEqual(chosen.quality, "720p")  # default config quality 720p
+                self.assertEqual(chosen.subtitles[0].language, "id")
+
+                # Pindah ke halaman 2 dengan ']' lalu kembali ke halaman 1 dengan '['
+                await pilot.press("]")
+                await pilot.pause(0.25)
+                self.assertEqual(app.current_page, 2)
+                self.assertEqual(app.current_items[0].title, "Film Hal 2")
+
+                await pilot.press("[")
+                await pilot.pause(0.25)
+                self.assertEqual(app.current_page, 1)
+                self.assertEqual(app.current_items[0].title, "Film Hal 1")
 
 
 if __name__ == "__main__":

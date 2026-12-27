@@ -165,6 +165,16 @@ class MuviproProvider(BaseProvider):
                 quality = "Series"
             rat_el = card.select_one(".gmr-rating-item")
             rating = rat_el.get_text(" ", strip=True) if rat_el else ""
+            img_el = card.select_one(".content-thumbnail img, img")
+            poster = ""
+            if img_el:
+                raw_img = (
+                    img_el.get("data-src")
+                    or img_el.get("data-lazy-src")
+                    or img_el.get("src")
+                    or ""
+                )
+                poster = _abs_url(str(raw_img), base_url)
 
             seen.add(href)
             items.append(
@@ -174,6 +184,7 @@ class MuviproProvider(BaseProvider):
                     year=year,
                     quality=quality,
                     rating=rating,
+                    poster=poster,
                     provider=self.name,
                 )
             )
@@ -230,11 +241,16 @@ class MuviproProvider(BaseProvider):
         self.debug.log(self.name.upper(), f"Genre '{slug}' -> {len(items)} film")
         return items
 
-    def search(self, query: str) -> list[MovieItem]:
+    def search(self, query: str, page: int = 1) -> list[MovieItem]:
         path = self.search_path.format(query=quote_plus(query.strip()))
+        if page > 1:
+            if path.startswith("/?"):
+                path = f"/page/{page}{path}"
+            else:
+                path = f"{path.rstrip('/')}/page/{page}/"
         base_url, resp = self._get_with_failover(path)
         items = self._parse_cards(resp.text, base_url)
-        self.debug.log(self.name.upper(), f"Pencarian '{query}' -> {len(items)} hasil")
+        self.debug.log(self.name.upper(), f"Pencarian '{query}' (page={page}) -> {len(items)} hasil")
         return items
 
     def _extract_iframes_from_soup(self, soup, page_url: str) -> list[str]:
@@ -275,6 +291,34 @@ class MuviproProvider(BaseProvider):
         title = _clean_title(raw_title)
         ym = _YEAR_RE.search(raw_title)
         year = ym.group(1) if ym else ""
+
+        poster = ""
+        og_img = soup.select_one("meta[property='og:image']")
+        if og_img and og_img.get("content"):
+            poster = _abs_url(str(og_img.get("content")), page_url)
+        if not poster:
+            img_el = soup.select_one("figure.pull-left img, .gmr-movie-data img, .content-thumbnail img")
+            if img_el:
+                poster = _abs_url(str(img_el.get("data-src") or img_el.get("src") or ""), page_url)
+
+        synopsis = ""
+        for p_node in soup.select(".entry-content p, [itemprop='description'] p"):
+            txt = p_node.get_text(" ", strip=True)
+            if txt and not txt.lower().startswith("download"):
+                synopsis = txt
+                break
+        if not synopsis:
+            og_desc = soup.select_one("meta[property='og:description']")
+            if og_desc and og_desc.get("content"):
+                synopsis = str(og_desc.get("content")).strip()
+
+        genres = [
+            g.get_text(" ", strip=True)
+            for g in soup.select(".gmr-moviedata a[href*='/genre/'], .gmr-moviedata a[rel='category tag']")
+            if g.get_text(" ", strip=True)
+        ]
+        rat_el = soup.select_one("[itemprop='ratingValue'], .gmr-rating-item")
+        rating = rat_el.get_text(" ", strip=True) if rat_el else ""
 
         # Episode list jika serial TV
         episodes: list[EpisodeItem] = []
@@ -340,6 +384,10 @@ class MuviproProvider(BaseProvider):
             title=title,
             url=page_url,
             year=year,
+            rating=rating,
+            synopsis=synopsis,
+            poster=poster,
+            genres=genres,
             servers=servers,
             episodes=episodes,
         )

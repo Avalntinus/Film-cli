@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from config_loader import AppConfig, load_config
@@ -387,9 +388,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Filter film berdasarkan genre (contoh: action, horror, comedy, drama, romance, sci-fi, thriller, animation).",
     )
     parser.add_argument(
+        "--page",
+        type=int,
+        default=1,
+        help="Nomor halaman hasil pencarian / genre / katalog (default: 1).",
+    )
+    parser.add_argument(
         "-q",
         "--quality",
         help="Preferensi kualitas stream (contoh: 1080p, 720p, 480p, best).",
+    )
+    parser.add_argument(
+        "--sub-pick",
+        action="store_true",
+        help="Tampilkan menu pemilih subtitle sebelum memutar di mode CLI.",
+    )
+    parser.add_argument(
+        "--no-sub",
+        action="store_true",
+        help="Putar film tanpa memuat subtitle eksternal.",
+    )
+    parser.add_argument(
+        "--no-poster",
+        action="store_true",
+        help="Nonaktifkan preview poster di mode TUI.",
     )
     parser.add_argument(
         "-d",
@@ -508,6 +530,8 @@ def main(argv: list[str] | None = None) -> int:
                 initial_query=" ".join(args.query).strip(),
                 initial_genre=(args.genre or "").strip(),
                 initial_quality=args.quality,
+                initial_page=max(1, args.page),
+                enable_poster=not args.no_poster,
                 debug=args.debug,
             )
         except ImportError:
@@ -536,21 +560,22 @@ def main(argv: list[str] | None = None) -> int:
         chosen_movie = MovieItem(title="", url=args.url, provider=args.provider or "")
     elif args.genre and not args.query:
         genre_q = args.genre.strip()
-        print(f"Memuat film genre '{genre_q}'...")
+        page_num = max(1, args.page)
+        print(f"Memuat film genre '{genre_q}' (Hal. {page_num})...")
         try:
-            results = provider.get_by_genre(genre_q)
+            results = provider.get_by_genre(genre_q, page=page_num)
         except Exception as exc:
             print(f"Gagal memuat genre '{genre_q}': {exc}", file=sys.stderr)
             return 1
         if not results:
-            print(f"Tidak ditemukan film untuk genre '{genre_q}'.")
+            print(f"Tidak ditemukan film untuk genre '{genre_q}' (Hal. {page_num}).")
             return 1
         is_multi = isinstance(provider, AutoProvider)
         chosen_movie = select_item(
             results,
             label_fn=lambda m: m.display_label(show_provider=is_multi),
             prompt=f"Genre {genre_q} >",
-            header=f"Film Genre {genre_q.title()} ({len(results)} hasil)",
+            header=f"Film Genre {genre_q.title()} — Hal. {page_num} ({len(results)} hasil)",
             fzf_path=config.fzf_path,
             use_fzf=not args.no_fzf,
         )
@@ -568,13 +593,17 @@ def main(argv: list[str] | None = None) -> int:
             print("Judul pencarian tidak boleh kosong.")
             return 1
 
+        page_num = max(1, args.page)
         if isinstance(provider, AutoProvider):
-            print(f"Mencari '{query}' di {len(provider.providers)} provider secara paralel...")
+            print(f"Mencari '{query}' (Hal. {page_num}) di {len(provider.providers)} provider secara paralel...")
         else:
-            print(f"Mencari '{query}' di [{provider.name}]...")
+            print(f"Mencari '{query}' (Hal. {page_num}) di [{provider.name}]...")
 
         try:
-            results = provider.search(query)
+            try:
+                results = provider.search(query, page=page_num)  # type: ignore[call-arg]
+            except TypeError:
+                results = provider.search(query)
         except Exception as exc:
             print(f"Gagal mencari film: {exc}", file=sys.stderr)
             return 1
@@ -643,6 +672,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not chosen_stream:
         return 0
+
+    if args.no_sub:
+        chosen_stream = replace(chosen_stream, subtitles=[])
+    elif args.sub_pick and chosen_stream.subtitles:
+        none_track = SubtitleTrack(url="", language="none", label="Tanpa Subtitle")
+        sub_options = list(chosen_stream.subtitles) + [none_track]
+        picked_sub = select_item(
+            sub_options,
+            label_fn=lambda s: f"{s.label} [{s.language}]" if s.url else s.label,
+            prompt="Pilih Subtitle >",
+            header=f"Subtitle untuk {title} ({len(chosen_stream.subtitles)} tersedia)",
+            fzf_path=config.fzf_path,
+            use_fzf=not args.no_fzf,
+        )
+        if picked_sub is not None:
+            if not picked_sub.url:
+                chosen_stream = replace(chosen_stream, subtitles=[])
+            else:
+                others = [s for s in chosen_stream.subtitles if s.url != picked_sub.url]
+                chosen_stream = replace(chosen_stream, subtitles=[picked_sub] + others)
 
     prev_entry = history.get(winning_url)
     start_seconds = 0.0

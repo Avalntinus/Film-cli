@@ -229,7 +229,7 @@ class MovieBoxProvider(BaseProvider):
         self.debug.log("MOVIEBOX", f"Genre '{norm}' (country={country}) -> {len(items)} film")
         return items
 
-    def search(self, query: str) -> list[MovieItem]:
+    def search(self, query: str, page: int = 1) -> list[MovieItem]:
         token = self._get_bearer_token()
         if not token:
             self.debug.log("MOVIEBOX", "Gagal mendapatkan bearer token dari /home")
@@ -242,7 +242,7 @@ class MovieBoxProvider(BaseProvider):
             f"{self.api_base}/wefeed-h5api-bff/subject/search",
             payload={
                 "keyword": query.strip(),
-                "page": 1,
+                "page": max(1, page),
                 "perPage": 24,
                 "subjectType": 0,
             },
@@ -260,7 +260,7 @@ class MovieBoxProvider(BaseProvider):
 
         items_raw = (root.get("data") or {}).get("items") or []
         results = self._parse_subject_items(items_raw if isinstance(items_raw, list) else [])
-        self.debug.log("MOVIEBOX", f"Pencarian '{query}' -> {len(results)} hasil")
+        self.debug.log("MOVIEBOX", f"Pencarian '{query}' (page={page}) -> {len(results)} hasil")
         return results
 
     def get_details(self, url: str) -> MovieDetails:
@@ -277,6 +277,8 @@ class MovieBoxProvider(BaseProvider):
             year = ""
         rating = str(subject.get("imdbRatingValue") or "")
         synopsis = str(subject.get("description") or "")
+        cover = subject.get("cover") if isinstance(subject.get("cover"), dict) else {}
+        poster = str(cover.get("url") or "")
         genres_raw = str(subject.get("genre") or "")
         genres = [g.strip() for g in genres_raw.split(",") if g.strip()]
 
@@ -330,6 +332,7 @@ class MovieBoxProvider(BaseProvider):
             year=year,
             rating=rating,
             synopsis=synopsis,
+            poster=poster,
             genres=genres,
             servers=servers,
             episodes=episodes,

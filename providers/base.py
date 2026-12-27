@@ -102,6 +102,7 @@ class MovieDetails:
     year: str = ""
     rating: str = ""
     synopsis: str = ""
+    poster: str = ""
     genres: list[str] = field(default_factory=list)
     servers: list[EmbedServer] = field(default_factory=list)
     episodes: list[EpisodeItem] = field(default_factory=list)
