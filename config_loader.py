@@ -27,6 +27,7 @@ DEFAULT_CONFIG_PATH = _resolve_default_config_path()
 
 DEFAULT_PROVIDER_MIRRORS: dict[str, list[str]] = {
     "moviebox": ["https://themoviebox.org"],
+    "dutafilm": ["http://178.62.39.119"],
     "ngefilm": ["https://new39.ngefilm.site"],
     "indomax": ["https://idmxl.ink", "https://akses19.indomax21.xyz"],
     "savefilm": ["https://new13.savefilm21info.com"],
@@ -38,7 +39,14 @@ DEFAULT_PROVIDER_MIRRORS: dict[str, list[str]] = {
 class AppConfig:
     active_provider: str = "auto"
     provider_order: list[str] = field(
-        default_factory=lambda: ["moviebox", "ngefilm", "indomax", "savefilm", "blurayufr"]
+        default_factory=lambda: [
+            "moviebox",
+            "dutafilm",
+            "ngefilm",
+            "indomax",
+            "savefilm",
+            "blurayufr",
+        ]
     )
     auto_sync_mirrors: bool = True
     mirror_registry_url: str = (

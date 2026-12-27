@@ -4,15 +4,17 @@ Aplikasi **TUI & CLI lintas platform** (Linux Fedora/Arch/Ubuntu, Windows, macOS
 
 ## Fitur Utama
 
-- **Full-Screen TUI (`film-tui` / `Textual`):** jalankan cukup dengan `film-tui` atau `film-cli` untuk antarmuka layar penuh bergaya `ani-tui`:
-  - **7 Kategori Browse (`1`–`7`):** `Trending`, `Film Indo`, `Terbaru`, `Series/Drakor`, `Horor Indo`, `Watchlist`, dan `Riwayat`.
+- **Full-Screen TUI (`film-cli` / `Textual`):** jalankan cukup dengan `film-cli` untuk antarmuka layar penuh bergaya `ani-tui`:
+  - **7 Tab Kategori (`←` / `→`):** `Trending`, `Film Indo`, `Terbaru`, `Series`, `Horor`, `Watchlist`, dan `Riwayat` — cukup pakai tombol panah kiri/kanan.
   - **Filter Genre (`g`):** 12 genre (`Action`, `Comedy`, `Horror`, `Drama`, `Romance`, `Thriller`, `Sci-Fi`, `Animation`, `Adventure`, `Crime`, `Fantasy`, `Mystery`), termasuk kombinasi `Film Indo` + Genre.
   - **Pagination (`[` / `]`):** jelajahi halaman berikutnya/sebelumnya pada katalog, genre, maupun hasil pencarian.
   - **Preview Poster TrueColor:** merender poster film langsung di panel detail TUI (via `chafa` / Pillow / `ffmpeg`, tanpa dependensi Python tambahan; nonaktifkan dengan `--no-poster`).
   - **Pemilih Server & Subtitle Interaktif (`s`):** muat daftar stream aktif & track subtitle langsung di TUI sebelum diputar atau diunduh.
-  - **Kontrol Cepat:** `/` cari, `g` genre, `s` server/sub, `p`/`Enter` putar, `d` unduh, `b` watchlist, `[`/`]` halaman, `r` refresh, `q` keluar — plus dukungan klik mouse/sentuh.
+  - **Animasi Loading & Peringatan Visual:** indikator animasi loading saat mencari/memuat/failover, banner peringatan berwarna (`⚠`/`✖`/`✔`), toast notifikasi, serta kartu ilustrasi visual saat hasil kosong/error.
+  - **Indikator Peluang Pemutaran (`●`/`◐`/`✖`/`✔`):** menandai peluang setiap film bisa diputar langsung di daftar & panel detail (berdasarkan `hasResource`, ketersediaan server embed, serta hasil verifikasi live).
+  - **Kontrol Simpel:** `←`/`→` pindah tab, `↑`/`↓` pilih film, `Enter` putar, `/` cari (`Esc` batal), `g` genre, `s` server/sub, `b` watchlist, `Ctrl+D` unduh, `[`/`]` halaman, `q` keluar — plus dukungan klik mouse/sentuh.
 - **Mode CLI Cepat (`ani-cli` style):** jalankan `film-cli "Agak Laen"` langsung cari & pilih via `fzf` (atau menu angka bawaan).
-- **Multi-Provider Paralel + Failover Otomatis:** mencari serentak ke **MovieBox**, **Ngefilm**, **Indomax**, **Savefilm**, dan **BlurayUFR**. Provider yang down/timeout otomatis dilewati, dan stream diverifikasi (`HTTP 200/206` / `#EXTM3U`) sebelum diputar; jika mati, otomatis failover ke provider cadangan.
+- **Multi-Provider Paralel + Failover Otomatis:** mencari serentak ke **MovieBox**, **Dutafilm**, **Ngefilm**, **Indomax**, **Savefilm**, dan **BlurayUFR**. Provider yang down/timeout otomatis dilewati, stream diverifikasi (`HTTP 200/206` / `#EXTM3U`) sebelum diputar, plus fallback **Playwright** (opsional) untuk embed ber-JS berat.
 - **Auto-Sync Domain Mirror:** menyinkronkan domain aktif terbaru otomatis (cache lokal 6 jam, paksa refresh lewat `--sync-mirrors`).
 - **Lintas Perangkat (Linux / Windows / macOS / Android Termux):**
   - **Linux & macOS:** `mpv` (dengan `--referrer`, `--user-agent`, `--http-header-fields`, `--sub-file`, dan pelacakan posisi IPC) + fallback `vlc`.
@@ -95,14 +97,12 @@ film-cli
 ## Cara Penggunaan
 
 ```bash
-# Buka antarmuka TUI penuh (Trending, Film Indo, Genre [g], Search [/], Watchlist, Riwayat)
-film-tui
-# atau:
+# Buka antarmuka TUI penuh (←/→ pindah tab, ↑/↓ pilih film, Enter putar, / cari, g genre)
 film-cli
 
 # Buka TUI langsung dengan hasil pencarian atau genre tertentu
-film-tui "Dune"
-film-tui -g horror
+film-cli --tui "Dune"
+film-cli --tui -g horror
 
 # Mode CLI cepat ala ani-cli (cari / filter genre -> pilih via fzf -> putar mpv)
 film-cli "Agak Laen"
@@ -125,7 +125,7 @@ film-cli "Siksa Kubur" --sync-mirrors --debug
 
 ```text
 Film-cli/
-├── main.py                    # Entry point CLI & peluncur TUI (`film-cli`, `film-tui`)
+├── main.py                    # Entry point CLI & peluncur TUI (`film-cli`)
 ├── tui.py                     # Antarmuka TUI layar penuh berbasis Textual
 ├── poster.py                  # Renderer poster TrueColor half-block (chafa / Pillow / ffmpeg)
 ├── platform_utils.py          # Deteksi OS & path default (Linux/Windows/macOS/Termux)
@@ -158,7 +158,8 @@ python -m unittest discover -s tests -v
 
 - [x] `v0.1.0` — Modular multi-provider CLI, auto-failover, auto-sync mirror, `mpv` + `fzf`
 - [x] `v0.2.0` — Full-screen TUI (`Textual`), menu Browse/Trending/Film Indo, Watchlist, dukungan Windows & Android (Termux), CI & release binary builder
-- [x] `v0.2.1` — Filter Genre (`-g`/`g`), perintah `film-tui`, Pagination (`[`/`]` & `--page`), Preview Poster TrueColor, serta Pemilih Server & Subtitle interaktif (`s` / `--sub-pick`)
+- [x] `v0.2.1` — Filter Genre (`-g`/`g`), Navigasi Tab Panah (`←`/`→`), Pagination (`[`/`]` & `--page`), Preview Poster TrueColor, serta Pemilih Server & Subtitle interaktif (`s` / `--sub-pick`)
+- [x] `v0.2.2` — Perbaikan TUI (`chafa --probe=off`, `MarkupError`, focus/download safety, resume anti-EOF), update endpoint MovieBox (`h5.aoneroom.com`), provider `Dutafilm` + smart Playwright HLS intercept, animasi loading/peringatan visual, serta indikator peluang pemutaran (`●`/`◐`/`✖`/`✔`)
 - [ ] `v0.3.0` — Aplikasi GUI standalone lintas platform (Android `.apk` & Windows/Linux Desktop) berbasis Flutter + `media_kit` (`libmpv`)
 
 ## Disclaimer

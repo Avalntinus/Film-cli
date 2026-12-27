@@ -2,6 +2,7 @@
   "active_provider": "auto",
   "provider_order": [
     "moviebox",
+    "dutafilm",
     "ngefilm",
     "indomax",
     "savefilm",
@@ -12,6 +13,7 @@
   "mirror_cache_ttl_hours": 6,
   "provider_mirrors": {
     "moviebox": ["https://themoviebox.org"],
+    "dutafilm": ["http://178.62.39.119"],
     "ngefilm": ["https://new39.ngefilm.site"],
     "indomax": ["https://idmxl.ink", "https://akses19.indomax21.xyz"],
     "savefilm": ["https://new13.savefilm21info.com"],
@@ -42,6 +44,6 @@
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
   "impersonate": "chrome",
   "timeout": 15,
-  "use_playwright_fallback": false,
+  "use_playwright_fallback": true,
   "playwright_timeout_ms": 20000
 }

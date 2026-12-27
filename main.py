@@ -367,7 +367,7 @@ def _handle_history_flow(
         history=history,
         download=args.download,
         output_dir=Path(args.output_dir).expanduser() if args.output_dir else None,
-        start_seconds=chosen.position_seconds,
+        start_seconds=chosen.resume_seconds(),
         debug=debug,
     )
 
@@ -695,14 +695,14 @@ def main(argv: list[str] | None = None) -> int:
 
     prev_entry = history.get(winning_url)
     start_seconds = 0.0
-    if prev_entry and prev_entry.position_seconds >= 10 and not args.download:
-        ts = format_timestamp(prev_entry.position_seconds)
+    if prev_entry and prev_entry.resume_seconds() >= 10 and not args.download:
+        ts = format_timestamp(prev_entry.resume_seconds())
         try:
             ans = input(f"Lanjutkan dari posisi terakhir ({ts})? [Y/n]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "n"
         if ans in ("", "y", "ya", "yes"):
-            start_seconds = prev_entry.position_seconds
+            start_seconds = prev_entry.resume_seconds()
 
     return _run_playback_or_download(
         stream=chosen_stream,
@@ -717,14 +717,6 @@ def main(argv: list[str] | None = None) -> int:
         start_seconds=start_seconds,
         debug=debug,
     )
-
-
-def main_tui(argv: list[str] | None = None) -> int:
-    """Entry point shortcut untuk perintah `film-tui`."""
-    raw_args = list(sys.argv[1:] if argv is None else argv)
-    if "--tui" not in raw_args:
-        raw_args = ["--tui"] + raw_args
-    return main(raw_args)
 
 
 if __name__ == "__main__":

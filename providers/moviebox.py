@@ -24,11 +24,12 @@ from providers.embed_extractor import sort_subtitles
 
 
 class MovieBoxProvider(BaseProvider):
-    """Adapter Python untuk API MovieBox (themoviebox.org / h5-api.aoneroom.com)."""
+    """Adapter Python untuk API MovieBox (themoviebox.org / h5-api & h5.aoneroom.com)."""
 
     name = "moviebox"
     main_url = "https://themoviebox.org"
     api_base = "https://h5-api.aoneroom.com"
+    play_api_base = "https://h5.aoneroom.com"
     play_referer_origin = "https://123movienow.cc"
 
     def __init__(
@@ -143,6 +144,22 @@ class MovieBoxProvider(BaseProvider):
             quality = "Series" if stype in (2, 3) else "HD"
             cover = item.get("cover") if isinstance(item.get("cover"), dict) else {}
             poster = str(cover.get("url") or "")
+            has_res = item.get("hasResource")
+            subs_str = str(item.get("subtitles") or "")
+            has_indo = "indonesia" in subs_str.lower() or "indonesian" in subs_str.lower()
+            if has_res is False:
+                playability = "low"
+                playability_note = "Belum ada resource (kemungkinan belum rilis)"
+            elif has_res is True:
+                playability = "high"
+                playability_note = (
+                    "Siap diputar (API langsung • Sub Indo)"
+                    if has_indo
+                    else "Siap diputar (API langsung)"
+                )
+            else:
+                playability = "high"
+                playability_note = "API langsung MovieBox"
 
             results.append(
                 MovieItem(
@@ -153,6 +170,8 @@ class MovieBoxProvider(BaseProvider):
                     rating=rating,
                     poster=poster,
                     provider=self.name,
+                    playability=playability,
+                    playability_note=playability_note,
                 )
             )
         return results
@@ -263,10 +282,30 @@ class MovieBoxProvider(BaseProvider):
         self.debug.log("MOVIEBOX", f"Pencarian '{query}' (page={page}) -> {len(results)} hasil")
         return results
 
+    def _fetch_detail_data(self, detail_path: str) -> dict[str, Any]:
+        root = self._api_get(f"/wefeed-h5api-bff/detail?detailPath={detail_path}")
+        data = root.get("data")
+        if isinstance(data, dict) and isinstance(data.get("subject"), dict):
+            return data
+
+        try:
+            resp = self.http.get(
+                f"{self.play_api_base}/wefeed-h5-bff/web/subject/detail?detailPath={detail_path}",
+                referer=f"{self.play_referer_origin}/",
+                headers=self._base_headers(),
+                timeout=12,
+            )
+            if resp.status_code < 400 and resp.text.strip():
+                fb = json.loads(resp.text).get("data")
+                if isinstance(fb, dict) and isinstance(fb.get("subject"), dict):
+                    return fb
+        except Exception:
+            pass
+        return {}
+
     def get_details(self, url: str) -> MovieDetails:
         detail_path = self._detail_path_from_url(url)
-        root = self._api_get(f"/wefeed-h5api-bff/detail?detailPath={detail_path}")
-        data = root.get("data") or {}
+        data = self._fetch_detail_data(detail_path)
         subject = data.get("subject") or {}
         resource = data.get("resource") or {}
 
@@ -326,6 +365,20 @@ class MovieBoxProvider(BaseProvider):
         if not episodes:
             servers.append(EmbedServer(name="MovieBox API", url=url))
 
+        has_res = subject.get("hasResource")
+        subs_str = str(subject.get("subtitles") or "")
+        has_indo = "indonesia" in subs_str.lower()
+        if has_res is False:
+            playability = "low"
+            playability_note = "Belum ada resource di MovieBox (akan coba failover otomatis)"
+        else:
+            playability = "high"
+            playability_note = (
+                "Peluang tinggi • API langsung + Sub Indo"
+                if has_indo
+                else "Peluang tinggi • API langsung MovieBox"
+            )
+
         return MovieDetails(
             title=title,
             url=url,
@@ -336,6 +389,8 @@ class MovieBoxProvider(BaseProvider):
             genres=genres,
             servers=servers,
             episodes=episodes,
+            playability=playability,
+            playability_note=playability_note,
         )
 
     def _fetch_captions(
@@ -349,8 +404,8 @@ class MovieBoxProvider(BaseProvider):
             return []
         try:
             resp = self.http.get(
-                f"{self.api_base}/wefeed-h5api-bff/subject/caption"
-                f"?format=MP4&id={stream_id}&subjectId={dub_id}&detailPath={detail_path}",
+                f"{self.play_api_base}/wefeed-h5-bff/web/subject/caption"
+                f"?format=MP4&id={stream_id}&subjectId={dub_id}&detail_path={detail_path}",
                 referer=headers.get("Referer", f"{self.play_referer_origin}/"),
                 headers={k: v for k, v in headers.items() if k.lower() != "referer"},
                 timeout=10,
@@ -378,6 +433,11 @@ class MovieBoxProvider(BaseProvider):
 
         return sort_subtitles(tracks, self.preferred_sub_langs)
 
+    @staticmethod
+    def _is_dummy_blocker_url(url: str) -> bool:
+        # MovieBox kadang mengembalikan klip dummy 22 detik di macdn.aoneroom.com/other/ saat endpoint ditolak
+        return "macdn.aoneroom.com/other/" in url.lower()
+
     def get_streams(self, url: str) -> list[StreamSource]:
         detail_path = self._detail_path_from_url(url)
         qs = parse_qs(urlparse(url).query)
@@ -385,8 +445,7 @@ class MovieBoxProvider(BaseProvider):
         se = (qs.get("se") or qs.get("detailSe") or ["0"])[0]
         ep = (qs.get("ep") or qs.get("detailEp") or ["0"])[0]
 
-        det_root = self._api_get(f"/wefeed-h5api-bff/detail?detailPath={detail_path}")
-        det_data = det_root.get("data") or {}
+        det_data = self._fetch_detail_data(detail_path)
         det_subject = det_data.get("subject") or {}
         det_resource = det_data.get("resource") or {}
 
@@ -407,7 +466,6 @@ class MovieBoxProvider(BaseProvider):
         if not dubs:
             dubs = [{"subjectId": subject_id, "lanName": "Original"}]
         else:
-            # Prioritaskan Original / Indonesian dub terlebih dahulu agar cepat
             dubs.sort(
                 key=lambda d: (
                     0
@@ -443,9 +501,9 @@ class MovieBoxProvider(BaseProvider):
                     "Referer": spa_referer,
                 }
                 resp = self.http.get(
-                    f"{self.api_base}/wefeed-h5api-bff/subject/play"
+                    f"{self.play_api_base}/wefeed-h5-bff/web/subject/play"
                     f"?subjectId={dub_id}&se={cur_se}&ep={cur_ep}"
-                    f"&detailPath={detail_path}&streamSignType=0",
+                    f"&detail_path={detail_path}",
                     referer=spa_referer,
                     headers={k: v for k, v in req_headers.items() if k != "Referer"},
                     timeout=12,
@@ -461,24 +519,26 @@ class MovieBoxProvider(BaseProvider):
                 if not play_data.get("hasResource"):
                     continue
 
-                raw_all = (
-                    list(play_data.get("streams") or [])
-                    + list(play_data.get("hls") or [])
-                    + list(play_data.get("dash") or [])
-                )
+                raw_all = [
+                    item
+                    for item in (
+                        list(play_data.get("streams") or [])
+                        + list(play_data.get("hls") or [])
+                        + list(play_data.get("dash") or [])
+                    )
+                    if isinstance(item, dict)
+                    and not self._is_dummy_blocker_url(str(item.get("url") or ""))
+                ]
                 if not raw_all:
                     continue
 
-                # Ambil daftar subtitle satu kali dari stream pertama yang memiliki id
                 first_stream_id = next(
-                    (str(item.get("id")) for item in raw_all if isinstance(item, dict) and item.get("id")),
+                    (str(item.get("id")) for item in raw_all if item.get("id")),
                     "",
                 )
                 captions = self._fetch_captions(first_stream_id, dub_id, detail_path, req_headers)
 
                 for item in raw_all:
-                    if not isinstance(item, dict):
-                        continue
                     stream_url = str(item.get("url") or "").strip()
                     if not stream_url.startswith("http") or stream_url in seen_urls:
                         continue

@@ -36,6 +36,18 @@ class HistoryEntry:
     duration_seconds: float = 0.0
     updated_at: str = ""
 
+    def resume_seconds(self) -> float:
+        """Mengembalikan posisi resume yang aman (0 jika video sudah hampir/selesai ditonton)."""
+        if self.position_seconds < 10:
+            return 0.0
+        if self.duration_seconds > 0:
+            if (
+                self.position_seconds >= self.duration_seconds - 15
+                or (self.position_seconds / self.duration_seconds) >= 0.95
+            ):
+                return 0.0
+        return self.position_seconds
+
     def progress_label(self) -> str:
         pos = format_timestamp(self.position_seconds)
         if self.duration_seconds > 0:

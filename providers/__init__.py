@@ -13,6 +13,7 @@ from providers.muvipro import MuviproProvider
 AVAILABLE_PROVIDERS: tuple[str, ...] = (
     "auto",
     "moviebox",
+    "dutafilm",
     "ngefilm",
     "indomax",
     "savefilm",
@@ -21,6 +22,7 @@ AVAILABLE_PROVIDERS: tuple[str, ...] = (
 )
 
 _MUVIPRO_SEARCH_PATHS: dict[str, str] = {
+    "dutafilm": "/?s={query}",
     "ngefilm": "/?s={query}&post_type[]=post&post_type[]=tv",
     "indomax": "/?s={query}&post_type[]=post&post_type[]=tv",
     "savefilm": "/?s={query}",

@@ -761,6 +761,30 @@ class EmbedExtractor:
 
         return streams
 
+    @staticmethod
+    def _find_chromium_executable() -> str | None:
+        """Mencari binary Chromium terpasang (cache ms-playwright atau browser sistem)."""
+        from pathlib import Path
+        import shutil
+
+        cache_root = Path.home() / ".cache" / "ms-playwright"
+        if cache_root.exists():
+            for pattern in (
+                "chromium-*/chrome-linux*/chrome",
+                "chromium_headless_shell-*/chrome-linux*/headless_shell",
+                "chromium-*/chrome-win*/chrome.exe",
+            ):
+                matches = sorted(cache_root.glob(pattern), reverse=True)
+                for m in matches:
+                    if m.is_file():
+                        return str(m)
+
+        for candidate in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+            found = shutil.which(candidate)
+            if found:
+                return found
+        return None
+
     def extract_with_playwright(
         self,
         embed_url: str,
@@ -783,32 +807,65 @@ class EmbedExtractor:
         captured_subs: list[SubtitleTrack] = []
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            launch_kwargs: dict[str, object] = {
+                "headless": True,
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            try:
+                browser = p.chromium.launch(**launch_kwargs)
+            except Exception as exc:
+                fallback_exe = self._find_chromium_executable()
+                if not fallback_exe:
+                    self.debug.log("PLAYWRIGHT", f"Gagal menjalankan Chromium: {exc}")
+                    return []
+                self.debug.log("PLAYWRIGHT", f"Memakai binary Chromium lokal: {fallback_exe}")
+                launch_kwargs["executable_path"] = fallback_exe
+                try:
+                    browser = p.chromium.launch(**launch_kwargs)
+                except Exception as exc2:
+                    self.debug.log("PLAYWRIGHT", f"Chromium fallback gagal: {exc2}")
+                    return []
+
             context = browser.new_context(
                 user_agent=self.http.user_agent,
-                extra_http_headers={"Referer": referer} if referer else None,
             )
-            page = context.new_page()
+
+            # Blokir aset berat (gambar/font) agar pemuatan halaman embed jauh lebih cepat
+            def route_filter(route) -> None:
+                if route.request.resource_type in ("image", "font"):
+                    route.abort()
+                else:
+                    route.continue_()
+
+            try:
+                context.route("**/*", route_filter)
+            except Exception:
+                pass
+
+            def record_stream(url: str, req_headers: dict[str, str], forced_type: str = "") -> None:
+                if _is_ignored_url(url) or url in captured_streams:
+                    return
+                req_referer = req_headers.get("referer") or embed_url
+                origin = req_headers.get("origin") or _origin_from_url(req_referer)
+                headers = {"Origin": origin} if origin else {}
+                stype = forced_type or _infer_stream_type(url)
+                self.debug.log("PLAYWRIGHT", f"Intercept stream ({stype}): {url}")
+                captured_streams[url] = StreamSource(
+                    url=url,
+                    quality=_infer_quality(url),
+                    server_name=f"{server_name} (PW)",
+                    stream_type=stype,
+                    referer=req_referer,
+                    user_agent=self.http.user_agent,
+                    headers=headers,
+                )
 
             def on_request(req) -> None:
                 url = req.url
                 if _is_ignored_url(url):
                     return
                 if re.search(r"\.(?:m3u8|mp4)(?:\?|$)", url, re.IGNORECASE):
-                    req_referer = req.headers.get("referer") or embed_url
-                    origin = req.headers.get("origin") or _origin_from_url(req_referer)
-                    headers = {"Origin": origin} if origin else {}
-                    if url not in captured_streams:
-                        self.debug.log("PLAYWRIGHT", f"Intercept stream: {url}")
-                        captured_streams[url] = StreamSource(
-                            url=url,
-                            quality=_infer_quality(url),
-                            server_name=f"{server_name} (PW)",
-                            stream_type=_infer_stream_type(url),
-                            referer=req_referer,
-                            user_agent=self.http.user_agent,
-                            headers=headers,
-                        )
+                    record_stream(url, req.headers)
                 elif re.search(r"\.(?:vtt|srt|ass)(?:\?|$)", url, re.IGNORECASE):
                     self.debug.log("PLAYWRIGHT", f"Intercept subtitle: {url}")
                     low = url.lower()
@@ -816,28 +873,73 @@ class EmbedExtractor:
                     label = "Indonesia" if lang == "id" else "Subtitle"
                     captured_subs.append(SubtitleTrack(url=url, language=lang, label=label))
 
-            page.on("request", on_request)
+            def on_response(resp) -> None:
+                url = resp.url
+                if _is_ignored_url(url) or url in captured_streams:
+                    return
+                if resp.status >= 400:
+                    return
+                ct = (resp.headers.get("content-type") or "").lower()
+                low_url = url.lower()
+                if "mpegurl" in ct:
+                    record_stream(url, resp.request.headers, forced_type="hls")
+                    return
+                if "video/mp4" in ct:
+                    record_stream(url, resp.request.headers, forced_type="mp4")
+                    return
+                # Tangkap HLS tanpa ekstensi .m3u8 (mis. vidhide.org /hls/<token> bertipe text/plain)
+                if ("/hls/" in low_url or "playlist" in low_url or "master" in low_url) and (
+                    "text/" in ct or "octet-stream" in ct or not ct
+                ):
+                    try:
+                        body = resp.text()
+                        if body.lstrip().startswith("#EXTM3U"):
+                            record_stream(url, resp.request.headers, forced_type="hls")
+                    except Exception:
+                        pass
+
+            context.on("request", on_request)
+            context.on("response", on_response)
+            page = context.new_page()
             try:
                 page.goto(
                     embed_url,
+                    referer=referer or None,
                     wait_until="domcontentloaded",
                     timeout=self.playwright_timeout_ms,
                 )
-                for selector in (
-                    ".jw-icon-display",
-                    ".vjs-big-play-button",
-                    "button[aria-label='Play']",
-                    ".plyr__control--overlaid",
-                    "#play",
-                ):
-                    try:
-                        loc = page.locator(selector).first
-                        if loc.is_visible(timeout=500):
-                            loc.click(timeout=1000)
+                for _ in range(12):
+                    if captured_streams:
+                        break
+                    page.wait_for_timeout(300)
+
+                if not captured_streams:
+                    clicked = False
+                    for selector in (
+                        ".jw-icon-display",
+                        ".vjs-big-play-button",
+                        "button[aria-label='Play']",
+                        ".plyr__control--overlaid",
+                        "#play",
+                        "video",
+                    ):
+                        try:
+                            loc = page.locator(selector).first
+                            if loc.is_visible(timeout=400):
+                                loc.click(timeout=800)
+                                clicked = True
+                                break
+                        except Exception:
+                            continue
+                    if not clicked:
+                        try:
+                            page.mouse.click(640, 360)
+                        except Exception:
+                            pass
+                    for _ in range(12):
+                        if captured_streams:
                             break
-                    except Exception:
-                        continue
-                page.wait_for_timeout(4000)
+                        page.wait_for_timeout(300)
             except Exception as exc:
                 self.debug.log("PLAYWRIGHT", f"Error saat memuat halaman: {exc}")
             finally:

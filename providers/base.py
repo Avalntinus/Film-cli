@@ -27,6 +27,8 @@ class MovieItem:
     rating: str = ""
     poster: str = ""
     provider: str = ""
+    playability: str = "unknown"  # "high" | "medium" | "low" | "unknown"
+    playability_note: str = ""
 
     def display_label(self, show_provider: bool = False) -> str:
         parts: list[str] = []
@@ -107,6 +109,8 @@ class MovieDetails:
     servers: list[EmbedServer] = field(default_factory=list)
     episodes: list[EpisodeItem] = field(default_factory=list)
     subtitles: list[SubtitleTrack] = field(default_factory=list)
+    playability: str = "unknown"
+    playability_note: str = ""
 
 
 class DebugLogger:

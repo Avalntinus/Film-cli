@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 from collections import OrderedDict
 
 from providers.base import DebugLogger, HttpClient
+
+# Hapus semua escape sequence non-SGR (mis. \x1b[?25l hide cursor dari chafa)
+_NON_SGR_ESC_RE = re.compile(r"\x1b\[[0-9;?]*[A-LN-Za-ln-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def _detached_kwargs() -> dict[str, object]:
+    """Lepas proses anak dari /dev/tty agar tidak pernah mengirim query terminal ke TUI."""
+    return {"start_new_session": True} if os.name == "posix" else {}
 
 
 class PosterRenderer:
@@ -53,19 +63,22 @@ class PosterRenderer:
         if not image_bytes or width <= 0 or height <= 0:
             return ""
 
-        # 1. Prioritas: chafa (sangat cepat & tajam, mendukung WebP/JPEG/PNG)
+        # 1. Prioritas: chafa (WAJIB --probe=off + lepas /dev/tty agar tidak bocor ke stdin TUI)
         chafa_bin = shutil.which("chafa")
         if chafa_bin:
             try:
                 proc = subprocess.run(
                     [
                         chafa_bin,
+                        "--probe=off",
                         "--format",
                         "symbols",
                         "--symbols",
                         "half",
                         "--colors",
                         "full",
+                        "--bg",
+                        "#0b0e14",
                         "--animate",
                         "off",
                         "--size",
@@ -77,9 +90,11 @@ class PosterRenderer:
                     stderr=subprocess.DEVNULL,
                     timeout=5,
                     check=False,
+                    **_detached_kwargs(),
                 )
                 if proc.returncode == 0 and proc.stdout:
-                    return proc.stdout.decode("utf-8", errors="replace").rstrip("\n")
+                    raw_ansi = proc.stdout.decode("utf-8", errors="replace").rstrip("\n")
+                    return _NON_SGR_ESC_RE.sub("", raw_ansi)
             except Exception:
                 pass
 
@@ -121,6 +136,7 @@ class PosterRenderer:
                     stderr=subprocess.DEVNULL,
                     timeout=6,
                     check=False,
+                    **_detached_kwargs(),
                 )
                 if proc.returncode == 0 and proc.stdout:
                     return cls.rgb_bytes_to_halfblock_ansi(proc.stdout, width, px_h)

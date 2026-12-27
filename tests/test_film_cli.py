@@ -343,6 +343,16 @@ class TestHistoryAndCli(unittest.TestCase):
             self.assertEqual(entries[0].title, "Film Kedua")
             self.assertEqual(format_timestamp(3665), "01:01:05")
             self.assertIn("10:00/01:00:00", entries[0].progress_label())
+            self.assertEqual(entries[0].resume_seconds(), 600.0)
+
+            # Jika video sudah selesai / di ujung EOF, resume_seconds harus 0 (tidak langsung menutup mpv)
+            finished = HistoryEntry(
+                title="Film Selesai",
+                url="https://mirror.example/done",
+                position_seconds=22.7,
+                duration_seconds=22.7,
+            )
+            self.assertEqual(finished.resume_seconds(), 0.0)
 
             self.assertTrue(store.remove("https://mirror.example/film-1"))
             self.assertEqual(len(store.list_entries()), 1)
@@ -519,12 +529,12 @@ class TestAutoFailoverAndNewProviders(unittest.TestCase):
         search_url = "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/search"
         detail_url = "https://h5-api.aoneroom.com/wefeed-h5api-bff/detail?detailPath=agak-laen-xyz"
         play_url = (
-            "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/play"
-            "?subjectId=999&se=0&ep=0&detailPath=agak-laen-xyz&streamSignType=0"
+            "https://h5.aoneroom.com/wefeed-h5-bff/web/subject/play"
+            "?subjectId=999&se=0&ep=0&detail_path=agak-laen-xyz"
         )
         cap_url = (
-            "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/caption"
-            "?format=MP4&id=st1&subjectId=999&detailPath=agak-laen-xyz"
+            "https://h5.aoneroom.com/wefeed-h5-bff/web/subject/caption"
+            "?format=MP4&id=st1&subjectId=999&detail_path=agak-laen-xyz"
         )
         responses = {
             home_url: HttpResponse(
@@ -703,13 +713,17 @@ class TestCrossPlatformAndWatchlist(unittest.TestCase):
         self.assertIn("\x1b[38;2;255;0;0;48;2;0;0;255m▀", ansi)
         self.assertEqual(ansi.count("▀"), 2)
 
-        fake_proc = MagicMock(returncode=0, stdout=b"\x1b[31m##\x1b[0m\n")
+        fake_proc = MagicMock(returncode=0, stdout=b"\x1b[?25l\x1b[31m##\x1b[0m\x1b[?25h\n")
         with (
             patch("poster.shutil.which", return_value="/usr/bin/chafa"),
-            patch("poster.subprocess.run", return_value=fake_proc),
+            patch("poster.subprocess.run", return_value=fake_proc) as mock_run,
         ):
             out = PosterRenderer.render_bytes(b"fakeimg", width=10, height=5)
         self.assertIn("##", out)
+        self.assertNotIn("\x1b[?25l", out)
+        self.assertNotIn("\x1b[?25h", out)
+        called_cmd = mock_run.call_args[0][0]
+        self.assertIn("--probe=off", called_cmd)
 
 
 @unittest.skipUnless(HAS_TEXTUAL, "textual belum terpasang")
@@ -741,7 +755,7 @@ class TestTuiApp(unittest.IsolatedAsyncioTestCase):
                 history_file=str(Path(tmpdir) / "history.json"),
                 watchlist_file=str(Path(tmpdir) / "watchlist.json"),
             )
-            app = FilmTuiApp(cfg, provider=dummy)
+            app = FilmTuiApp(cfg, provider=dummy, enable_poster=False)
             async with app.run_test(size=(120, 36)) as pilot:
                 await pilot.pause(0.25)
                 self.assertIsNotNone(app.selected_movie)
@@ -752,10 +766,155 @@ class TestTuiApp(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.1)
                 self.assertTrue(app.watchlist.contains(movie.url))
 
-                # Pindah ke kategori Watchlist lewat shortcut '6'
-                await pilot.press("6")
+                # Navigasi tab dengan panah kiri (Trending -> Riwayat -> Watchlist)
+                await pilot.press("left")
                 await pilot.pause(0.1)
+                self.assertEqual(app.active_category, "history")
+                await pilot.press("left")
+                await pilot.pause(0.1)
+                self.assertEqual(app.active_category, "watchlist")
                 self.assertEqual(len(app.current_items), 1)
+
+                # Panah kanan kembali ke Riwayat lalu Trending
+                await pilot.press("right")
+                await pilot.pause(0.1)
+                self.assertEqual(app.active_category, "history")
+
+    async def test_tui_typing_d_never_downloads_and_arrow_tabs_work(self) -> None:
+        from textual.widgets import Input, ListView
+        from tui import FilmTuiApp
+
+        movie = MovieItem(title="Dune", url="https://mb/dune", year="2021", provider="moviebox")
+        dummy = _DummyProvider("moviebox", [movie], [])
+        dummy.get_catalog = lambda category="trending", page=1: [movie]  # type: ignore[method-assign]
+        dummy.get_details = lambda url: MovieDetails(title="Dune", url=url)  # type: ignore[method-assign]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = AppConfig(
+                history_file=str(Path(tmpdir) / "history.json"),
+                watchlist_file=str(Path(tmpdir) / "watchlist.json"),
+            )
+            app = FilmTuiApp(cfg, provider=dummy, enable_poster=False)
+            with patch.object(app, "_playback_worker") as mock_play:
+                async with app.run_test(size=(120, 36)) as pilot:
+                    await pilot.pause(0.25)
+                    # Awalnya fokus di movie-list, tekan 'd' tidak boleh memicu download
+                    self.assertIsInstance(app.focused, ListView)
+                    await pilot.press("d")
+                    await pilot.pause(0.1)
+                    mock_play.assert_not_called()
+
+                    # Tekan '/' -> ketik "dune" -> tidak boleh memicu download/shortcut lain
+                    await pilot.press("/", "d", "u", "n", "e")
+                    await pilot.pause(0.1)
+                    self.assertIsInstance(app.focused, Input)
+                    self.assertEqual(app.query_one("#search-input", Input).value, "dune")
+                    mock_play.assert_not_called()
+
+                    # Tekan Escape -> fokus kembali ke movie-list, panah kanan pindah ke Film Indo
+                    await pilot.press("escape")
+                    await pilot.pause(0.1)
+                    self.assertIsInstance(app.focused, ListView)
+                    await pilot.press("right")
+                    await pilot.pause(0.15)
+                    self.assertEqual(app.active_category, "indonesia")
+
+    async def test_tui_handles_bracket_markup_in_title_and_synopsis_without_crash(self) -> None:
+        from tui import FilmTuiApp
+
+        tricky_movie = MovieItem(
+            title="The Secret [Indonesian] [/bold]",
+            url="https://blurayufr.site/tricky/",
+            year="2021",
+            quality="[WEB-DL]",
+            provider="blurayufr",
+        )
+        tricky_synopsis = (
+            '[restabs alignment="osc-tabs-center" responsive="true"]'
+            '[restab title="Synopsis & Information" active="active"]'
+            "Seorang pengemudi truk derek mengalami kejadian aneh.[/restab][/restabs]"
+        )
+        dummy = _DummyProvider("blurayufr", [tricky_movie], [])
+        dummy.get_catalog = lambda category="trending", page=1: [tricky_movie]  # type: ignore[method-assign]
+        dummy.get_details = lambda url: MovieDetails(  # type: ignore[method-assign]
+            title=tricky_movie.title,
+            url=url,
+            synopsis=tricky_synopsis,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = AppConfig(
+                history_file=str(Path(tmpdir) / "history.json"),
+                watchlist_file=str(Path(tmpdir) / "watchlist.json"),
+            )
+            app = FilmTuiApp(cfg, provider=dummy, enable_poster=False)
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause(0.25)
+                self.assertIsNotNone(app.selected_movie)
+                self.assertEqual(app.selected_movie.title, tricky_movie.title)
+
+    async def test_tui_playability_indicators_and_visual_alerts(self) -> None:
+        from textual.containers import Center
+        from textual.widgets import Static
+        from tui import FilmTuiApp, format_playability_badge
+
+        css_hi, txt_hi = format_playability_badge("high", "Sub Indo")
+        self.assertEqual(css_hi, "play-high")
+        self.assertIn("PELUANG TINGGI", txt_hi)
+        css_lo, txt_lo = format_playability_badge("low", "Belum rilis")
+        self.assertEqual(css_lo, "play-low")
+        self.assertIn("TIDAK BISA DIPUTAR", txt_lo)
+
+        m_ok = MovieItem(
+            title="Film Aktif",
+            url="https://mb/ok",
+            year="2025",
+            provider="moviebox",
+            playability="high",
+            playability_note="Siap diputar",
+        )
+        m_dead = MovieItem(
+            title="Film Mati",
+            url="https://ng/dead",
+            year="2024",
+            provider="ngefilm",
+            playability="medium",
+            playability_note="Perlu cek server",
+        )
+        dummy = _DummyProvider("auto", [m_ok, m_dead], [])
+        dummy.get_catalog = lambda category="trending", page=1: [m_ok, m_dead]  # type: ignore[method-assign]
+        dummy.get_details = lambda url: MovieDetails(  # type: ignore[method-assign]
+            title="Detail",
+            url=url,
+            playability="low" if "dead" in url else "high",
+            playability_note="Server mati" if "dead" in url else "API langsung",
+        )
+        dummy.search = lambda query, page=1: []  # type: ignore[method-assign]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = AppConfig(
+                history_file=str(Path(tmpdir) / "history.json"),
+                watchlist_file=str(Path(tmpdir) / "watchlist.json"),
+            )
+            app = FilmTuiApp(cfg, provider=dummy, enable_poster=False)
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause(0.25)
+                badge = app.query_one("#detail-playability", Static)
+                self.assertFalse(badge.has_class("hidden"))
+                self.assertTrue(badge.has_class("play-high"))
+
+                # Tekan 's' saat tidak ada stream -> alert error muncul + status berubah jadi play-low
+                await pilot.press("s")
+                await pilot.pause(0.25)
+                alert = app.query_one("#alert-banner", Static)
+                self.assertFalse(alert.has_class("hidden"))
+                self.assertTrue(alert.has_class("alert-error"))
+                self.assertTrue(badge.has_class("play-low"))
+
+                # Pencarian tanpa hasil -> visual empty-art card tampil
+                app._start_search("tidak-ada-film-xyz", page=1)
+                await pilot.pause(0.25)
+                self.assertFalse(app.query_one("#list-empty-box", Center).has_class("hidden"))
 
     async def test_tui_genre_filter(self) -> None:
         from tui import FilmTuiApp

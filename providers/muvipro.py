@@ -26,6 +26,12 @@ _CLEAN_PREFIX_RE = re.compile(
 _CLEAN_SUFFIX_RE = re.compile(
     r"\s*Sub(?:title)?\s*Indo(?:nesia)?.*$", re.IGNORECASE
 )
+_WP_SHORTCODE_RE = re.compile(r"\[/?[a-zA-Z0-9_-]+(?:\s+[^\]]*)?\]")
+
+
+def _clean_synopsis(raw: str) -> str:
+    txt = _WP_SHORTCODE_RE.sub(" ", raw or "")
+    return re.sub(r"\s+", " ", txt).strip()
 
 
 def _make_soup(html_text: str):
@@ -186,6 +192,8 @@ class MuviproProvider(BaseProvider):
                     rating=rating,
                     poster=poster,
                     provider=self.name,
+                    playability="medium",
+                    playability_note="Server embed (perlu cek saat dibuka)",
                 )
             )
         return items
@@ -303,14 +311,14 @@ class MuviproProvider(BaseProvider):
 
         synopsis = ""
         for p_node in soup.select(".entry-content p, [itemprop='description'] p"):
-            txt = p_node.get_text(" ", strip=True)
+            txt = _clean_synopsis(p_node.get_text(" ", strip=True))
             if txt and not txt.lower().startswith("download"):
                 synopsis = txt
                 break
         if not synopsis:
             og_desc = soup.select_one("meta[property='og:description']")
             if og_desc and og_desc.get("content"):
-                synopsis = str(og_desc.get("content")).strip()
+                synopsis = _clean_synopsis(str(og_desc.get("content")))
 
         genres = [
             g.get_text(" ", strip=True)
@@ -380,6 +388,28 @@ class MuviproProvider(BaseProvider):
             self.name.upper(),
             f"Detail '{title}': {len(servers)} iframe server, {len(episodes)} episode",
         )
+        # Hanya host yang terbukti stabil mengembalikan stream aktif tanpa JS berat/404
+        known_good_hosts: tuple[str, ...] = (
+            "vidara.",
+            "imaxstreams",
+            "ryderjet",
+        )
+        if self.extractor.use_playwright:
+            known_good_hosts = known_good_hosts + ("vidhide.org",)
+        good_servers = [
+            s for s in servers if any(h in s.url.lower() for h in known_good_hosts)
+        ]
+        if not servers and not episodes:
+            playability = "low"
+            playability_note = "Tidak ada server embed ditemukan (akan failover otomatis)"
+        elif good_servers:
+            host = good_servers[0].url.split("/")[2] if "://" in good_servers[0].url else "embed"
+            playability = "high"
+            playability_note = f"Peluang tinggi • {len(servers)} server (ada {host})"
+        else:
+            playability = "medium"
+            playability_note = f"Peluang sedang • {len(servers)} server embed ditemukan"
+
         return MovieDetails(
             title=title,
             url=page_url,
@@ -390,6 +420,8 @@ class MuviproProvider(BaseProvider):
             genres=genres,
             servers=servers,
             episodes=episodes,
+            playability=playability,
+            playability_note=playability_note,
         )
 
     def get_streams_from_server(
