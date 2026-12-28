@@ -30,6 +30,7 @@ py-modules = [
     "history",
     "watchlist",
     "ui",
+    "cache",
     "config_loader",
     "mirror_registry",
     "platform_utils",

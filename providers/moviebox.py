@@ -9,6 +9,7 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from cache import TTLCache
 from providers.base import (
     BaseProvider,
     DebugLogger,
@@ -47,6 +48,16 @@ class MovieBoxProvider(BaseProvider):
             "indonesian",
         ]
         self._bearer_token: str | None = None
+        self._detail_raw_cache: TTLCache[str, dict[str, Any]] = TTLCache(
+            ttl_seconds=300.0, max_size=96
+        )
+        self._details_cache: TTLCache[str, MovieDetails] = TTLCache(
+            ttl_seconds=300.0, max_size=96
+        )
+
+    def clear_cache(self) -> None:
+        self._detail_raw_cache.clear()
+        self._details_cache.clear()
 
     @staticmethod
     def _client_time_token() -> str:
@@ -283,9 +294,14 @@ class MovieBoxProvider(BaseProvider):
         return results
 
     def _fetch_detail_data(self, detail_path: str) -> dict[str, Any]:
+        cached = self._detail_raw_cache.get(detail_path)
+        if cached is not None:
+            return cached
+
         root = self._api_get(f"/wefeed-h5api-bff/detail?detailPath={detail_path}")
         data = root.get("data")
         if isinstance(data, dict) and isinstance(data.get("subject"), dict):
+            self._detail_raw_cache.set(detail_path, data)
             return data
 
         try:
@@ -298,12 +314,17 @@ class MovieBoxProvider(BaseProvider):
             if resp.status_code < 400 and resp.text.strip():
                 fb = json.loads(resp.text).get("data")
                 if isinstance(fb, dict) and isinstance(fb.get("subject"), dict):
+                    self._detail_raw_cache.set(detail_path, fb)
                     return fb
         except Exception:
             pass
         return {}
 
     def get_details(self, url: str) -> MovieDetails:
+        cached = self._details_cache.get(url)
+        if cached is not None:
+            return cached
+
         detail_path = self._detail_path_from_url(url)
         data = self._fetch_detail_data(detail_path)
         subject = data.get("subject") or {}
@@ -379,7 +400,7 @@ class MovieBoxProvider(BaseProvider):
                 else "Peluang tinggi • API langsung MovieBox"
             )
 
-        return MovieDetails(
+        details = MovieDetails(
             title=title,
             url=url,
             year=year,
@@ -392,6 +413,9 @@ class MovieBoxProvider(BaseProvider):
             playability=playability,
             playability_note=playability_note,
         )
+        if subject:
+            self._details_cache.set(url, details)
+        return details
 
     def _fetch_captions(
         self,

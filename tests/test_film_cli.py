@@ -17,6 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from cache import TTLCache
 from config_loader import AppConfig
 from history import HistoryEntry, HistoryStore, format_timestamp
 from main import build_arg_parser, pick_best_stream
@@ -47,6 +48,7 @@ from providers.embed_extractor import (
 )
 from providers.indo_scraper import IndoScraper
 from providers.moviebox import MovieBoxProvider
+from providers.muvipro import MuviproProvider
 from watchlist import WatchlistStore
 
 try:
@@ -1017,6 +1019,215 @@ class TestTuiApp(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.25)
                 self.assertEqual(app.current_page, 1)
                 self.assertEqual(app.current_items[0].title, "Film Hal 1")
+
+    async def test_tui_refresh_resets_cache_and_reloads(self) -> None:
+        from tui import FilmTuiApp
+
+        calls = {"catalog": 0}
+        m1 = MovieItem(title="Cache Movie", url="https://mb/c1", year="2026", provider="moviebox")
+
+        class _CountingProvider(_DummyProvider):
+            def get_catalog(self, category: str = "trending", page: int = 1) -> list[MovieItem]:
+                calls["catalog"] += 1
+                return [m1]
+
+        sub = _CountingProvider("moviebox", [m1], [])
+        auto = AutoProvider(MockHttpClient({}), [sub], verify_streams=False)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = AppConfig(
+                history_file=str(Path(tmpdir) / "history.json"),
+                watchlist_file=str(Path(tmpdir) / "watchlist.json"),
+            )
+            app = FilmTuiApp(cfg, provider=auto, enable_poster=False)
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause(0.25)
+                self.assertEqual(calls["catalog"], 1)
+                self.assertIsNotNone(auto.peek_catalog("trending", page=1))
+
+                # Pindah ke watchlist lalu balik ke trending -> pakai cache (tanpa panggil provider lagi)
+                await pilot.press("left", "left")
+                await pilot.pause(0.1)
+                await pilot.press("right", "right")
+                await pilot.pause(0.15)
+                self.assertEqual(calls["catalog"], 1)
+
+                # Tekan 'r' -> reset cache & muat ulang dari provider
+                await pilot.press("r")
+                await pilot.pause(0.25)
+                self.assertEqual(calls["catalog"], 2)
+
+
+class TestCacheAndCircuitBreaker(unittest.TestCase):
+    def test_ttl_cache_expiry_eviction_and_clear(self) -> None:
+        import time
+
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=0.12, max_size=2)
+        cache.set("a", 1)
+        cache.set("b", 2)
+        self.assertEqual(cache.get("a"), 1)
+        # 'a' baru saja diakses -> 'b' yang dievicted saat 'c' masuk
+        cache.set("c", 3)
+        self.assertIsNone(cache.get("b"))
+        self.assertEqual(cache.get("a"), 1)
+        self.assertEqual(cache.get("c"), 3)
+
+        time.sleep(0.15)
+        self.assertIsNone(cache.get("a"))
+        self.assertIsNone(cache.get("c"))
+
+        cache.set("x", 99)
+        cache.clear()
+        self.assertIsNone(cache.get("x"))
+        self.assertEqual(len(cache), 0)
+
+    def test_circuit_breaker_skips_dead_provider_and_recovers_on_clear(self) -> None:
+        call_counts = {"dead": 0, "ok": 0}
+
+        class _CountingFail(_DummyProvider):
+            def search(self, query: str) -> list[MovieItem]:
+                call_counts[self.name] += 1
+                if self._fail_search:
+                    raise ConnectionError("down")
+                return list(self._items)
+
+        dead = _CountingFail("dead", [], [], fail_search=True)
+        ok = _CountingFail(
+            "ok",
+            [MovieItem(title="Agak Laen", url="https://ok/1", year="2024", provider="ok")],
+            [],
+        )
+        auto = AutoProvider(
+            MockHttpClient({}),
+            [dead, ok],
+            verify_streams=False,
+            failure_threshold=2,
+            cooldown_seconds=300.0,
+        )
+
+        # Query 1 & 2 gagal di 'dead' -> setelah 2 kegagalan, 'dead' masuk cooldown
+        auto.search("q1")
+        auto.search("q2")
+        self.assertEqual(call_counts["dead"], 2)
+        self.assertIn("dead", auto.health.cooldown_providers())
+
+        # Query 3: 'dead' harus dilewati sama sekali (call_counts['dead'] tetap 2)
+        res3 = auto.search("q3")
+        self.assertEqual(len(res3), 1)
+        self.assertEqual(call_counts["dead"], 2)
+        self.assertIn("cooldown", auto.last_search_errors.get("dead", ""))
+
+        # Reset via clear_cache() -> 'dead' dicoba lagi pada query 4
+        auto.clear_cache()
+        self.assertEqual(auto.health.cooldown_providers(), [])
+        auto.search("q4")
+        self.assertEqual(call_counts["dead"], 3)
+
+    def test_search_deadline_returns_fast_without_waiting_slow_provider(self) -> None:
+        import time
+
+        class _SlowProvider(_DummyProvider):
+            def search(self, query: str) -> list[MovieItem]:
+                time.sleep(2.0)
+                return [MovieItem(title="Late", url="https://slow/1", provider="slow")]
+
+        fast = _DummyProvider(
+            "fast",
+            [MovieItem(title="Cepat", url="https://fast/1", provider="fast")],
+            [],
+        )
+        slow = _SlowProvider("slow", [], [])
+        auto = AutoProvider(
+            MockHttpClient({}),
+            [fast, slow],
+            verify_streams=False,
+            search_deadline_s=0.25,
+        )
+
+        t0 = time.monotonic()
+        results = auto.search("cepat")
+        elapsed = time.monotonic() - t0
+
+        self.assertLess(elapsed, 0.8)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].provider, "fast")
+        self.assertIn("Timeout", auto.last_search_errors.get("slow", ""))
+
+    def test_auto_provider_catalog_and_search_cache_hits(self) -> None:
+        counts = {"cat": 0, "search": 0}
+        item = MovieItem(title="Film Cache", url="https://mb/fc", year="2026", provider="mb")
+
+        class _CountProv(_DummyProvider):
+            def get_catalog(self, category: str = "trending", page: int = 1) -> list[MovieItem]:
+                counts["cat"] += 1
+                return [item]
+
+            def search(self, query: str, page: int = 1) -> list[MovieItem]:
+                counts["search"] += 1
+                return [item]
+
+        auto = AutoProvider(MockHttpClient({}), [_CountProv("mb", [item], [])], verify_streams=False)
+        self.assertEqual(len(auto.get_catalog("trending", page=1)), 1)
+        self.assertEqual(len(auto.get_catalog("trending", page=1)), 1)
+        self.assertEqual(counts["cat"], 1)
+        self.assertIsNotNone(auto.peek_catalog("trending", page=1))
+
+        self.assertEqual(len(auto.search("Film Cache", page=1)), 1)
+        self.assertEqual(len(auto.search("film cache", page=1)), 1)
+        self.assertEqual(counts["search"], 1)
+        self.assertIsNotNone(auto.peek_search("Film Cache", page=1))
+
+        auto.clear_cache()
+        self.assertIsNone(auto.peek_catalog("trending", page=1))
+        self.assertEqual(len(auto.get_catalog("trending", page=1)), 1)
+        self.assertEqual(counts["cat"], 2)
+
+    @unittest.skipUnless(HAS_BS4, "beautifulsoup4 belum terpasang di Python ini")
+    def test_muvipro_detail_cache_reuse_and_thread_safe_extract(self) -> None:
+        detail_url = "https://muvi.example/nonton-uji-2026/"
+        tab2_url = f"{detail_url}?player=2"
+        embed1 = "https://embed.example/p1"
+        embed2 = "https://embed.example/p2"
+
+        detail_html = f"""
+        <html><body>
+          <h1 class="entry-title">Film Uji (2026)</h1>
+          <div class="gmr-embed-responsive"><iframe src="{embed1}"></iframe></div>
+          <div class="muvipro-player-tabs"><a href="{tab2_url}">Player 2</a></div>
+        </body></html>
+        """
+        tab2_html = f"""
+        <html><body>
+          <div class="gmr-embed-responsive"><iframe src="{embed2}"></iframe></div>
+        </body></html>
+        """
+        responses = {
+            detail_url: HttpResponse(url=detail_url, status_code=200, text=detail_html),
+            tab2_url: HttpResponse(url=tab2_url, status_code=200, text=tab2_html),
+            embed1: HttpResponse(
+                url=embed1, status_code=200, text='<script>var src="https://cdn.example/a_720p.m3u8";</script>'
+            ),
+            embed2: HttpResponse(
+                url=embed2, status_code=200, text='<script>var src="https://cdn.example/b_1080p.mp4";</script>'
+            ),
+        }
+        http = MockHttpClient(responses)
+        prov = MuviproProvider("muvi", http, ["https://muvi.example"], use_playwright=True)
+
+        details = prov.get_details(detail_url)
+        self.assertEqual(len(details.servers), 2)
+
+        # get_streams harus reuse cache details tanpa fetch ulang detail_url atau tab2_url
+        streams = prov.get_streams(detail_url)
+        urls = {s.url for s in streams}
+        self.assertIn("https://cdn.example/a_720p.m3u8", urls)
+        self.assertIn("https://cdn.example/b_1080p.mp4", urls)
+        self.assertTrue(prov.extractor.use_playwright)
+
+        detail_fetches = sum(1 for _, u in http.requests_log if u == detail_url)
+        tab2_fetches = sum(1 for _, u in http.requests_log if u == tab2_url)
+        self.assertEqual(detail_fetches, 1)
+        self.assertEqual(tab2_fetches, 1)
 
 
 if __name__ == "__main__":

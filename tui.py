@@ -1234,6 +1234,13 @@ class FilmTuiApp(App[None]):
         self._list_req_id += 1
         return self._list_req_id
 
+    def _cooldown_suffix(self) -> str:
+        if isinstance(self.provider, AutoProvider):
+            cd = self.provider.health.cooldown_providers()
+            if cd:
+                return f" • cooldown: {', '.join(cd)}"
+        return ""
+
     def _load_category(self, category: str, *, page: int = 1) -> None:
         req_id = self._next_list_req()
         self.active_category = category
@@ -1290,6 +1297,19 @@ class FilmTuiApp(App[None]):
         self.view_mode = "catalog"
         label_map = dict(_CATEGORIES)
         title = label_map.get(category, category)
+        if isinstance(self.provider, AutoProvider):
+            cached = self.provider.peek_catalog(category, page=self.current_page)
+            if cached is not None:
+                self._populate_movie_list(
+                    req_id,
+                    cached,
+                    f"{title} — Hal. {self.current_page} ({len(cached)} film)",
+                )
+                self._set_status(
+                    f"{title} Hal. {self.current_page} ({len(cached)} film • cache){self._cooldown_suffix()}"
+                )
+                return
+
         self._show_list_loading(f"Memuat {title} (Hal. {self.current_page})...")
         self._load_catalog_worker(req_id, category, page=self.current_page)
 
@@ -1298,6 +1318,21 @@ class FilmTuiApp(App[None]):
         self.view_mode = "genre"
         self.current_page = max(1, page)
         extra = f" ({country})" if country != "All" else ""
+        if isinstance(self.provider, AutoProvider):
+            cached = self.provider.peek_genre(genre, country=country, page=self.current_page)
+            if cached is not None:
+                self._set_active_category_button(None)
+                self._populate_movie_list(
+                    req_id,
+                    cached,
+                    f"Genre: {genre}{extra} — Hal. {self.current_page} ({len(cached)} film)",
+                    focus_list=True,
+                )
+                self._set_status(
+                    f"Genre {genre}{extra} Hal. {self.current_page} ({len(cached)} film • cache){self._cooldown_suffix()}"
+                )
+                return
+
         self._show_list_loading(f"Memuat genre {genre}{extra} (Hal. {self.current_page})...")
         self._load_genre_worker(req_id, genre, country=country, page=self.current_page)
 
@@ -1306,6 +1341,21 @@ class FilmTuiApp(App[None]):
         self.view_mode = "search"
         self.current_query = query
         self.current_page = max(1, page)
+        if isinstance(self.provider, AutoProvider):
+            cached = self.provider.peek_search(query, page=self.current_page)
+            if cached is not None:
+                self._set_active_category_button(None)
+                self._populate_movie_list(
+                    req_id,
+                    cached,
+                    f"Hasil '{query}' — Hal. {self.current_page} ({len(cached)} ditemukan)",
+                    focus_list=focus_list,
+                )
+                self._set_status(
+                    f"Hasil '{query}' Hal. {self.current_page}: {len(cached)} film (cache){self._cooldown_suffix()}"
+                )
+                return
+
         self._show_list_loading(f"Mencari '{query}' di semua provider...")
         self._run_search_worker(req_id, query, page=self.current_page, focus_list=focus_list)
 
@@ -1326,7 +1376,7 @@ class FilmTuiApp(App[None]):
             )
             self.call_from_thread(
                 self._set_status,
-                f"{title} Hal. {page} dimuat ({len(items)} film) • ←/→ pindah tab • Enter putar",
+                f"{title} Hal. {page} dimuat ({len(items)} film) • ←/→ pindah tab • Enter putar{self._cooldown_suffix()}",
             )
         except Exception as exc:
             self.call_from_thread(
@@ -1363,7 +1413,7 @@ class FilmTuiApp(App[None]):
             )
             self.call_from_thread(
                 self._set_status,
-                f"Genre {genre}{label_extra} Hal. {page} dimuat ({len(items)} film)",
+                f"Genre {genre}{label_extra} Hal. {page} dimuat ({len(items)} film){self._cooldown_suffix()}",
             )
         except Exception as exc:
             self.call_from_thread(
@@ -1412,7 +1462,7 @@ class FilmTuiApp(App[None]):
                 )
             self.call_from_thread(
                 self._set_status,
-                f"Selesai mencari '{query}' Hal. {page}: {len(items)} hasil{err_note}.",
+                f"Selesai mencari '{query}' Hal. {page}: {len(items)} hasil{err_note}{self._cooldown_suffix()}.",
             )
         except Exception as exc:
             self.call_from_thread(
@@ -1850,6 +1900,10 @@ class FilmTuiApp(App[None]):
     def action_reload_current(self) -> None:
         if self._is_typing():
             return
+        self.provider.clear_cache()
+        self._playability_cache.clear()
+        self._last_selected_url = ""
+        self.notify("Cache & status provider di-reset, memuat ulang...", timeout=2.5)
         if self.view_mode == "genre" and self.selected_genre != "all":
             country = "Indonesia" if self.active_category == "indonesia" else "All"
             self._start_genre(self.selected_genre, country=country, page=self.current_page)

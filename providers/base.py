@@ -375,3 +375,7 @@ class BaseProvider(ABC):
     ) -> list[MovieItem]:
         """Mengambil daftar film berdasarkan genre (opsional di tiap provider)."""
         return []
+
+    def clear_cache(self) -> None:
+        """Menghapus cache internal provider (opsional di tiap provider)."""
+        return None

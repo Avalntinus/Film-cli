@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote_plus, urljoin
 
+from cache import TTLCache
 from providers.base import (
     BaseProvider,
     DebugLogger,
@@ -91,6 +93,12 @@ class MuviproProvider(BaseProvider):
             playwright_timeout_ms=playwright_timeout_ms,
             debug=self.debug,
         )
+        self._details_cache: TTLCache[str, MovieDetails] = TTLCache(
+            ttl_seconds=300.0, max_size=96
+        )
+
+    def clear_cache(self) -> None:
+        self._details_cache.clear()
 
     def _get_with_failover(self, path: str) -> tuple[str, HttpResponse]:
         if not self.mirrors:
@@ -280,10 +288,15 @@ class MuviproProvider(BaseProvider):
         return urls
 
     def get_details(self, url: str) -> MovieDetails:
+        cached = self._details_cache.get(url)
+        if cached is not None:
+            self.debug.log(self.name.upper(), f"Detail cache hit: {url}")
+            return cached
+
         resp = self.http.get(
             url,
             referer=f"{self.active_mirror}/" if self.active_mirror else "",
-            timeout=12,
+            timeout=10,
         )
         if resp.status_code >= 400:
             raise RuntimeError(f"Gagal membuka {url}: HTTP {resp.status_code}")
@@ -367,7 +380,7 @@ class MuviproProvider(BaseProvider):
 
         add_embeds(self._extract_iframes_from_soup(soup, page_url), "Player 1")
 
-        # Tab server tambahan (?player=2, ?player=3, dst.)
+        # Tab server tambahan (?player=2, ?player=3, dst.) diambil secara paralel
         tab_urls: list[tuple[str, str]] = []
         for idx, a in enumerate(soup.select(".muvipro-player-tabs a[href]"), start=1):
             href = _abs_url(str(a.get("href", "")), page_url)
@@ -375,14 +388,24 @@ class MuviproProvider(BaseProvider):
             if href and href != page_url and "player=" in href and all(href != u for _, u in tab_urls):
                 tab_urls.append((label, href))
 
-        for label, tab_url in tab_urls[:5]:
-            try:
-                tab_resp = self.http.get(tab_url, referer=page_url, timeout=10)
-                if tab_resp.status_code < 400:
-                    tab_soup = _make_soup(tab_resp.text)
-                    add_embeds(self._extract_iframes_from_soup(tab_soup, tab_url), label)
-            except Exception as exc:
-                self.debug.log(self.name.upper(), f"Gagal membuka tab {tab_url}: {exc}")
+        if tab_urls:
+            tabs_slice = tab_urls[:5]
+
+            def fetch_tab(item: tuple[str, str]) -> tuple[str, list[str]]:
+                lbl, t_url = item
+                try:
+                    tab_resp = self.http.get(t_url, referer=page_url, timeout=8)
+                    if tab_resp.status_code < 400:
+                        tab_soup = _make_soup(tab_resp.text)
+                        return lbl, self._extract_iframes_from_soup(tab_soup, t_url)
+                except Exception as exc:
+                    self.debug.log(self.name.upper(), f"Gagal membuka tab {t_url}: {exc}")
+                return lbl, []
+
+            with ThreadPoolExecutor(max_workers=min(4, len(tabs_slice))) as pool:
+                tab_results = list(pool.map(fetch_tab, tabs_slice))
+            for lbl, embeds in tab_results:
+                add_embeds(embeds, lbl)
 
         self.debug.log(
             self.name.upper(),
@@ -410,7 +433,7 @@ class MuviproProvider(BaseProvider):
             playability = "medium"
             playability_note = f"Peluang sedang • {len(servers)} server embed ditemukan"
 
-        return MovieDetails(
+        details = MovieDetails(
             title=title,
             url=page_url,
             year=year,
@@ -423,6 +446,10 @@ class MuviproProvider(BaseProvider):
             playability=playability,
             playability_note=playability_note,
         )
+        self._details_cache.set(url, details)
+        if page_url != url:
+            self._details_cache.set(page_url, details)
+        return details
 
     def get_streams_from_server(
         self,
@@ -430,12 +457,15 @@ class MuviproProvider(BaseProvider):
         *,
         page_referer: str = "",
         extra_subtitles: list[SubtitleTrack] | None = None,
+        allow_playwright: bool | None = None,
     ) -> list[StreamSource]:
         streams = self.extractor.extract(
             server.url,
             server_name=f"{self.name}:{server.name}",
             referer=server.headers.get("Referer") or page_referer,
+            use_playwright=allow_playwright,
         )
+
         for s in streams:
             if extra_subtitles:
                 s.subtitles = sort_subtitles(
@@ -444,17 +474,59 @@ class MuviproProvider(BaseProvider):
         return streams
 
     def get_streams(self, url: str) -> list[StreamSource]:
+        # Reuse cached details & server list agar tidak fetch ulang halaman detail + ?player=N
         details = self.get_details(url)
+        if not details.servers:
+            return []
+
         all_streams: list[StreamSource] = []
         seen: set[str] = set()
-        for server in details.servers:
-            extracted = self.get_streams_from_server(
-                server,
-                page_referer=details.url,
-                extra_subtitles=details.subtitles,
-            )
+
+        def add_unique(extracted: list[StreamSource]) -> None:
             for st in extracted:
                 if st.url not in seen:
                     seen.add(st.url)
                     all_streams.append(st)
+
+        # Fase 1: Ekstraksi statis paralel ke seluruh server (tanpa Playwright agar super cepat)
+        def extract_static(srv: EmbedServer) -> list[StreamSource]:
+            try:
+                return self.get_streams_from_server(
+                    srv,
+                    page_referer=details.url,
+                    extra_subtitles=details.subtitles,
+                    allow_playwright=False,
+                )
+            except Exception as exc:
+                self.debug.log(self.name.upper(), f"Ekstraksi statis {srv.name} gagal: {exc}")
+                return []
+
+        with ThreadPoolExecutor(max_workers=min(4, len(details.servers))) as pool:
+            for res_list in pool.map(extract_static, details.servers):
+                add_unique(res_list)
+
+        # Fase 2: Jika ekstraksi statis kosong & Playwright aktif, coba Playwright secara berurutan
+        if not all_streams and self.extractor.use_playwright:
+            for srv in details.servers[:2]:
+                try:
+                    pw_streams = self.extractor.extract_with_playwright(
+                        srv.url,
+                        server_name=f"{self.name}:{srv.name}",
+                        referer=srv.headers.get("Referer") or details.url,
+                    )
+                    for st in pw_streams:
+                        if details.subtitles:
+                            st.subtitles = sort_subtitles(
+                                st.subtitles + list(details.subtitles),
+                                self.preferred_sub_langs,
+                            )
+                        if st.stream_type == "hls" and st.quality == "auto":
+                            add_unique(self.extractor.expand_hls_variants(st))
+                        else:
+                            add_unique([st])
+                    if all_streams:
+                        break
+                except Exception as exc:
+                    self.debug.log(self.name.upper(), f"Playwright {srv.name} gagal: {exc}")
+
         return all_streams

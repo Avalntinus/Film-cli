@@ -647,6 +647,7 @@ class EmbedExtractor:
         extra_headers: dict[str, str] | None = None,
         max_depth: int = 2,
         expand_hls: bool = True,
+        use_playwright: bool | None = None,
         _visited: set[str] | None = None,
     ) -> list[StreamSource]:
         """Mengambil halaman embed dan mengekstrak daftar StreamSource."""
@@ -654,6 +655,7 @@ class EmbedExtractor:
         if embed_url in visited:
             return []
         visited.add(embed_url)
+        pw_enabled = self.use_playwright if use_playwright is None else use_playwright
 
         # 1. URL sudah langsung .m3u8 / .mp4
         if re.search(r"\.(?:m3u8|mp4)(?:\?|$)", embed_url, re.IGNORECASE):
@@ -700,7 +702,7 @@ class EmbedExtractor:
             self.debug.log(
                 "EMBED", f"HTTP {resp.status_code} saat membuka embed {embed_url}"
             )
-            if self.use_playwright:
+            if pw_enabled:
                 return self.extract_with_playwright(
                     embed_url, server_name=server_name, referer=referer
                 )
@@ -728,6 +730,7 @@ class EmbedExtractor:
                     extra_headers=extra_headers,
                     max_depth=max_depth - 1,
                     expand_hls=False,
+                    use_playwright=use_playwright,
                     _visited=visited,
                 )
                 for cs in child_streams:
@@ -738,7 +741,7 @@ class EmbedExtractor:
                     streams.append(cs)
 
         # 5. Fallback Playwright jika diaktifkan
-        if not streams and self.use_playwright:
+        if not streams and pw_enabled:
             streams = self.extract_with_playwright(
                 embed_url, server_name=server_name, referer=referer
             )
